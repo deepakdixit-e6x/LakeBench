@@ -44,8 +44,11 @@ LakeBench empowers data teams to make informed engine decisions based on real wo
 
 ## 💪 Benchmarks
 
-LakeBench currently supports four benchmarks with more to come:
+LakeBench supports the following benchmarks:
 
+- **[dbOlympics](docs/benchmarks/dbolympics.md)**: 409 commerce queries over 251 tables,
+  with e6data/DuckDB support for an existing fully loaded 2025-Q4 snapshot,
+  optional reference validation, and separate Parquet-to-Delta preparation.
 - **ELTBench**: An benchmark that simulates typicaly ELT workloads:
   - Raw data load (Parquet → Delta)
   - Fact table generation
@@ -293,6 +296,10 @@ Construct the engine appropriate for your runtime, storage, and pricing requirem
 ---
 
 ## Managing Queries Over Various Dialects
+
+dbOlympics uses pinned upstream templates and its own
+[rendering profile](docs/query-normalization/dbolympics.md), including e6data
+temporal expressions and exact percentile preservation.
 
 LakeBench uses SQLGlot to translate benchmark queries to each engine's dialect. Every benchmark starts from an immutable upstream SQL source; compatibility changes are registered AST rules, not alternate SQL files.
 

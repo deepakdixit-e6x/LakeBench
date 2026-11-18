@@ -1,0 +1,23 @@
+# DuckDB, embedded in the query program, which lives for the whole run.
+name = "duckdb"
+# the version, kept with the results (by hand)
+version = "2.0.0"
+
+
+# how the website shows it
+[site]
+name = "DuckDB"
+description = "embedded"
+
+[load]
+statement = "COPY {table} FROM '{file}' (FORMAT parquet)"
+
+[dialect]
+# exact division of integers gives an exact (integer) result, as the standard requires; DuckDB's
+# default is a double
+# DuckDB sizes itself for the container: as many threads as its cores, 80% of its memory limit
+settings = ["SET integer_division = true"]
+
+[dialect.functions]
+"date_diff_days(a, b)" = "DATE_DIFF('day', {a}, {b})"
+"year_month(x)" = "strftime({x}, '%Y-%m')"

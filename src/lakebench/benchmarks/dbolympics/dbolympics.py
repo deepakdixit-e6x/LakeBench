@@ -1,0 +1,153 @@
+"""Query-only dbOlympics snapshot benchmark on registered tables."""
+
+import hashlib
+import json
+
+from ...engines.duckdb import DuckDB
+from ...engines.e6data import E6Data
+from ..base import BaseBenchmark
+from ._check import compare_rows, reference_rows
+from ._render import render_query
+from ._resources import resource_bytes, source_manifest, source_schema
+
+
+class DBOlympics(BaseBenchmark):
+    """Run the pinned 409-query workload over the fully loaded 2025-Q4 snapshot.
+
+    Tables must already be registered in the selected engine. For e6data these
+    are catalog tables; for DuckDB they may be registered Delta views or native
+    tables on ``engine.duckdb``. No schema, data or catalog changes are made.
+    ``validate=True`` compares results outside query timing against the pinned
+    seed-42 references. It requires SF1, SF10, SF100 or SF1000. A successful query
+    has validation_status='unchecked' until validation is explicitly requested.
+    """
+
+    BENCHMARK_NAME = "DBOlympics"
+    VERSION = source_manifest()["upstream_commit"]
+    BENCHMARK_IMPL_REGISTRY = {DuckDB: None, E6Data: None}
+    TABLE_REGISTRY = [table["name"] for table in source_schema()["tables"]]
+    QUERY_REGISTRY = [f"q{number:03}" for number in range(1, 410)]
+    RESULT_SCHEMA = BaseBenchmark.RESULT_SCHEMA
+
+    def __init__(
+        self,
+        engine,
+        scenario_name: str,
+        scale_factor: int = 1,
+        query_list=None,
+        validate: bool = False,
+        result_table_uri=None,
+        save_results: bool = False,
+        run_id=None,
+    ):
+        if not any(isinstance(engine, kind) for kind in self.BENCHMARK_IMPL_REGISTRY):
+            raise ValueError(f"DBOlympics is not registered for {type(engine).__name__}.")
+        if isinstance(scale_factor, bool) or not isinstance(scale_factor, int) or scale_factor <= 0:
+            raise ValueError("scale_factor must be a positive integer.")
+        if validate and scale_factor not in source_manifest()["reference_scales"]:
+            raise ValueError("Pinned validation references are available only for SF1, SF10, SF100 and SF1000.")
+        self.scale_factor = scale_factor
+        self.validate = validate
+        self.query_list = list(self.QUERY_REGISTRY if query_list is None or query_list == ["*"] else query_list)
+        if not self.query_list or set(self.query_list) - set(self.QUERY_REGISTRY):
+            raise ValueError("query_list must contain dbOlympics query names q001 through q409.")
+        super().__init__(engine, scenario_name, None, result_table_uri, save_results, run_id)
+        self.engine.extended_engine_metadata.update(
+            {
+                "dbolympics_upstream_commit": self.VERSION,
+                "dbolympics_snapshot": "through-2025-Q4",
+                "dbolympics_reference_seed": "42",
+                "dbolympics_validation": str(validate),
+                "dbolympics_methodology": "query-only snapshot; not upstream incremental/container benchmark",
+            }
+        )
+
+    @classmethod
+    def render_query(cls, query_name: str, engine, schema=None, catalog=None) -> str:
+        """Render a pinned query for an engine class or instance without connecting."""
+        if query_name not in cls.QUERY_REGISTRY:
+            raise ValueError(f"Unknown dbOlympics query: {query_name}")
+        relative = f"workload/queries/{query_name}.sql"
+        data = resource_bytes(relative)
+        if hashlib.sha256(data).hexdigest() != source_manifest()["sha256"][relative]:
+            raise ValueError(f"Canonical query checksum mismatch: {query_name}")
+        return render_query(data.decode("utf-8"), engine, schema=schema, catalog=catalog)
+
+    def _return_query_definition(self, query_name: str) -> str:
+        return self.render_query(
+            query_name,
+            self.engine,
+            schema=getattr(self.engine, "schema_name", None),
+            catalog=getattr(self.engine, "catalog_name", None),
+        )
+
+    def _execute(self, query):
+        rows = [] if self.validate else None
+        if isinstance(self.engine, E6Data):
+            with self.engine.connection.cursor(
+                catalog_name=self.engine.catalog_name, db_name=self.engine.schema_name
+            ) as cursor:
+                query_id = cursor.execute(query)
+                count = 0
+                for batch in cursor.fetchall_buffer():
+                    count += len(batch)
+                    if rows is not None:
+                        rows.extend(batch)
+            return rows, {"query_id": str(query_id), "row_count": str(count)}
+        cursor = self.engine.duckdb.execute(query)
+        count = 0
+        while True:
+            batch = cursor.fetchmany(4096)
+            if not batch:
+                break
+            count += len(batch)
+            if rows is not None:
+                rows.extend(batch)
+        return rows, {"row_count": str(count)}
+
+    def run(self, mode: str = "query"):
+        if mode not in ("query", "power_test"):
+            raise ValueError("DBOlympics supports mode='query' or 'power_test' on existing tables.")
+        self.mode = mode
+        result_start = len(self.results)
+        previous_integer_division = None
+        if isinstance(self.engine, DuckDB):
+            previous_integer_division = self.engine.duckdb.execute(
+                "SELECT current_setting('integer_division')"
+            ).fetchone()[0]
+            self.engine.duckdb.execute("SET integer_division = true")
+        try:
+            for index, name in enumerate(self.query_list, 1):
+                # Resolve SQL and read expected results before starting the query timer.
+                # Rendering failures are recorded as query failures, not dropped.
+                rows = None
+                expected = reference_rows(self.scale_factor, name) if self.validate else None
+                try:
+                    query = self._return_query_definition(name)
+                except Exception as error:
+                    with self.timer(phase="Query", test_item=name, engine=self.engine):
+                        raise error
+                else:
+                    with self.timer(
+                        phase="Query", test_item=name, engine=self.engine, progress=f"{index}/{len(self.query_list)}"
+                    ) as context:
+                        context.sql_text = query
+                        rows, context.execution_telemetry = self._execute(query)
+                # Finalize correctness after timing and before post_results() can
+                # persist the result. The timer's record is the shared result contract.
+                timed = list(self.timer.results[-1])
+                telemetry = timed[8]
+                telemetry["validation_status"] = "error" if not timed[6] else "unchecked"
+                if timed[6] and self.validate:
+                    differences = compare_rows(expected, rows)
+                    telemetry["validation_status"] = "wrong_result" if differences else "passed"
+                    if differences:
+                        telemetry["validation_differences"] = json.dumps(differences)
+                        timed[6] = False
+                        timed[7] = "WrongResult: " + "; ".join(differences)
+                self.timer.results[-1] = tuple(timed)
+                self.post_results()
+        finally:
+            if previous_integer_division is not None:
+                self.engine.duckdb.execute(f"SET integer_division = {str(previous_integer_division).lower()}")
+            self._log_benchmark_summary(result_start)
