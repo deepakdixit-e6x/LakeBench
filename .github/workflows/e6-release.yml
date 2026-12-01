@@ -37,8 +37,10 @@ jobs:
           fetch-depth: 0
       - id: v
         name: Tag matches pyproject version and is on e6-staging
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          tag="${{ inputs.tag || github.ref_name }}"
+          tag="$TAG"
           version=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
           expected="v${version/+/-}"
           if [ "$tag" != "$expected" ]; then
@@ -47,6 +49,9 @@ jobs:
           git fetch -q origin e6-staging
           if ! git merge-base --is-ancestor HEAD origin/e6-staging; then
             echo "::error::$tag is not on e6-staging"; exit 1
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-e6\.[0-9]+$'; then
+            echo "::error::Unexpected tag format: $tag"; exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -64,7 +69,7 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --frozen --group dev
+      - run: uv sync --locked --group dev
       - run: uv run pytest tests/ --ignore=tests/integration -q
 
   build:
@@ -84,7 +89,7 @@ jobs:
         run: |
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then uv build; else uv build --wheel; fi
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-${{ matrix.os }}
           path: dist/*
@@ -102,8 +107,10 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - id: push
         name: Build and push one runner image per engine extra
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          tag="${{ needs.verify.outputs.tag }}"
+          tag="$TAG"
           : > digests.md
           for extra in $ENGINE_EXTRAS; do
             ref="$IMAGE:${tag#v}-$extra"
@@ -127,15 +134,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.verify.outputs.tag }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
       - name: Checksums and notes
+        env:
+          DIGESTS: ${{ needs.images.outputs.digests }}
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           (cd dist && sha256sum * > SHA256SUMS)
           {
-            echo "LakeBench e6 build \`${{ needs.verify.outputs.version }}\` from commit \`$(git rev-parse HEAD)\`."
+            printf 'LakeBench e6 build `%s` from commit `%s`.\n' "$VERSION" "$(git rev-parse HEAD)"
             echo
             echo "Pin this release tag (or commit) plus an image digest; PyPI \`lakebench\` does not contain e6 changes."
             echo
@@ -143,7 +153,7 @@ jobs:
             echo
             echo "| Engine extra | Image digest |"
             echo "|---|---|"
-            echo "${{ needs.images.outputs.digests }}"
+            printf '%s\n' "$DIGESTS"
             echo
             echo "## Artifacts"
             echo
@@ -154,7 +164,13 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          gh release create "${{ needs.verify.outputs.tag }}" dist/* \
-            --title "LakeBench ${{ needs.verify.outputs.version }}" --notes-file notes.md --verify-tag \
-            || gh release upload "${{ needs.verify.outputs.tag }}" dist/* --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Rebuild of an existing tag: replace assets and notes so digests stay current.
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" dist/* --title "LakeBench $VERSION" --notes-file notes.md --verify-tag
+          fi
