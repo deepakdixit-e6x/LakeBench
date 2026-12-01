@@ -1,0 +1,283 @@
+"""
+Runner entrypoint for external job executors (task 7.3, T-10).
+
+The benchmarking service starts this in a Docker container (later a Kubernetes pod) with a job
+file; nothing here knows about Docker, Kubernetes or the service. A plain Python script calling
+`run_job()` gets the same workload behaviour.
+
+    python -m lakebench_api.runner --job job.json --events events.jsonl --result result.json
+
+Job file (`lakebench.job/1`)::
+
+    {
+      "schema": "lakebench.job/1",
+      "run_id": "optional",
+      "engine": {"id": "duckdb", "config": {...}},
+      "workload": {"benchmark": {"id": "tpch", "mode": "power_test", "config": {...}}}
+               | {"custom_sql": {"workload_id": "pov", "queries": [{"id": "q1", "sql": "..."}]}},
+      "plan": {"warmup_runs": 0, "repetitions": 1, "query_timeout_s": 600, ...},
+      "session_settings": {...}
+    }
+
+Secret values are never put in the job file: any config value may be `{"$env": "NAME"}`, which
+is resolved from the environment inside the runner. Resolved secrets are scrubbed from every
+event and the result.
+
+Exit codes: 0 completed, 1 completed with failed queries, 2 run failed, 3 cancelled,
+4 invalid job or configuration, 5 unexpected runner error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import signal
+import sys
+import threading
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+from lakebench.execution import (
+    CancellationToken,
+    Event,
+    RunPlan,
+    WorkloadRunner,
+    custom_sql_workload,
+    open_session,
+)
+from lakebench.execution.records import dumps
+
+from . import create_benchmark, create_engine
+from .config_schema import ConfigError
+
+logger = logging.getLogger(__name__)
+
+JOB_SCHEMA = "lakebench.job/1"
+RESULT_SCHEMA = "lakebench.job_result/1"
+
+EXIT_CODES = {"completed": 0, "completed_with_failures": 1, "failed": 2, "cancelled": 3}
+EXIT_INVALID_JOB = 4
+EXIT_RUNNER_ERROR = 5
+
+_PLAN_FIELDS = {
+    "warmup_runs",
+    "repetitions",
+    "order",
+    "seed",
+    "stop_on_error",
+    "query_timeout_s",
+    "capture",
+    "max_attempts",
+    "observer_policy",
+}
+
+
+class JobError(ValueError):
+    """The job file is invalid; nothing was run."""
+
+
+def resolve_env_refs(value: Any, environ: Mapping[str, str], secrets: list) -> Any:
+    """Replaces `{"$env": "NAME"}` with the environment value and remembers it as a secret."""
+    if isinstance(value, Mapping):
+        if set(value) == {"$env"}:
+            name = value["$env"]
+            if not isinstance(name, str) or name not in environ:
+                raise JobError(f"Environment variable referenced by the job is not set: {name!r}")
+            secrets.append(environ[name])
+            return environ[name]
+        return {key: resolve_env_refs(item, environ, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [resolve_env_refs(item, environ, secrets) for item in value]
+    return value
+
+
+def _scrub(text: str, secrets: Sequence[str]) -> str:
+    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
+
+
+def _plan(job: Mapping[str, Any]) -> RunPlan:
+    plan = job.get("plan") or {}
+    if not isinstance(plan, Mapping):
+        raise JobError("'plan' must be an object.")
+    unknown = set(plan) - _PLAN_FIELDS
+    if unknown:
+        raise JobError(f"Unknown plan fields: {sorted(unknown)}")
+    try:
+        return RunPlan(**plan)
+    except (TypeError, ValueError) as error:
+        raise JobError(f"Invalid plan: {error}") from error
+
+
+def validate_job(job: Any) -> None:
+    if not isinstance(job, Mapping) or job.get("schema") != JOB_SCHEMA:
+        raise JobError(f"Job must be an object with schema {JOB_SCHEMA!r}.")
+    engine = job.get("engine")
+    if not isinstance(engine, Mapping) or not isinstance(engine.get("id"), str):
+        raise JobError("'engine' must be an object with an 'id'.")
+    workload = job.get("workload")
+    if not isinstance(workload, Mapping) or len(set(workload) & {"benchmark", "custom_sql"}) != 1:
+        raise JobError("'workload' must contain exactly one of 'benchmark' or 'custom_sql'.")
+    if "benchmark" in workload and not isinstance(workload["benchmark"].get("id"), str):
+        raise JobError("'workload.benchmark' needs an 'id'.")
+    if "custom_sql" in workload and not isinstance(workload["custom_sql"].get("queries"), list):
+        raise JobError("'workload.custom_sql' needs a 'queries' list.")
+    _plan(job)
+
+
+def run_job(
+    job: Mapping[str, Any],
+    *,
+    observer: Optional[Callable[[Event], None]] = None,
+    cancellation: Optional[CancellationToken] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> dict:
+    """
+    Runs one job in-process and returns the job result (JSON-serializable, secrets scrubbed).
+
+    Raises `JobError` / `ConfigError` for invalid jobs before anything connects.
+    """
+    validate_job(job)
+    secrets: list = []
+    environ = os.environ if environ is None else environ
+    engine_config = resolve_env_refs(job["engine"].get("config") or {}, environ, secrets)
+    plan = _plan(job)
+    session_settings = job.get("session_settings") or None
+    workload_spec = job["workload"]
+    started_at = datetime.now(timezone.utc)
+
+    def scrubbed_observer(event: Event) -> None:
+        if observer is not None:
+            observer(event)
+
+    engine = create_engine(job["engine"]["id"], engine_config)
+    try:
+        if "benchmark" in workload_spec:
+            spec = workload_spec["benchmark"]
+            config = resolve_env_refs(spec.get("config") or {}, environ, secrets)
+            benchmark = create_benchmark(spec["id"], engine, config)
+            mode = spec.get("mode") or ("query" if spec["id"] == "dbolympics" else "power_test")
+            benchmark.run(
+                mode=mode,
+                observer=scrubbed_observer,
+                cancellation=cancellation,
+                plan=plan,
+                session_settings=session_settings,
+            )
+            result = benchmark.last_run_result
+        else:
+            spec = workload_spec["custom_sql"]
+            workload = custom_sql_workload(
+                spec["queries"],
+                workload_id=spec.get("workload_id", "custom"),
+                default_dialect=spec.get("dialect"),
+            )
+            session = open_session(engine, session_settings)
+            try:
+                result = WorkloadRunner(
+                    session,
+                    workload,
+                    plan,
+                    observer=scrubbed_observer,
+                    cancellation=cancellation,
+                    run_id=job.get("run_id"),
+                    secrets=secrets,
+                ).run()
+            finally:
+                session.close()
+    finally:
+        close = getattr(engine, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                logger.warning("Closing engine %s failed", job["engine"]["id"], exc_info=True)
+
+    payload = {
+        "schema": RESULT_SCHEMA,
+        "engine_id": job["engine"]["id"],
+        "workload": {k: v for k, v in workload_spec.items() if k != "custom_sql"}
+        or {"custom_sql": {"workload_id": workload_spec["custom_sql"].get("workload_id", "custom")}},
+        "started_at": started_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        "outcome": result.outcome,
+        "run": result.to_dict(),
+    }
+    return json.loads(_scrub(dumps(payload), secrets)) if secrets else payload
+
+
+class _JsonLinesObserver:
+    """Appends each event as one JSON line and flushes, so a crash loses at most one event."""
+
+    def __init__(self, path: Optional[str], secrets: Sequence[str]):
+        self._file = open(path, "a", encoding="utf-8") if path else None
+        self._secrets = secrets
+        self._lock = threading.Lock()
+
+    def __call__(self, event: Event) -> None:
+        if self._file is None:
+            return
+        line = _scrub(event.to_json(), self._secrets)
+        with self._lock:
+            self._file.write(line + "\n")
+            self._file.flush()
+
+    def close(self):
+        if self._file is not None:
+            self._file.close()
+
+
+def main(argv: Optional[Sequence[str]] = None, environ: Optional[Mapping[str, str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Run one LakeBench job file.")
+    parser.add_argument("--job", required=True, help="Path to the job JSON file, or '-' for stdin.")
+    parser.add_argument("--events", help="Append events as JSON Lines to this file.")
+    parser.add_argument("--result", help="Write the job result JSON to this file (default: stdout).")
+    args = parser.parse_args(argv)
+    environ = os.environ if environ is None else environ
+
+    try:
+        text = sys.stdin.read() if args.job == "-" else open(args.job, encoding="utf-8").read()
+        job = json.loads(text)
+        validate_job(job)
+        secrets: list = []
+        resolve_env_refs(job["engine"].get("config") or {}, environ, secrets)
+        resolve_env_refs((job["workload"].get("benchmark") or {}).get("config") or {}, environ, secrets)
+    except (OSError, json.JSONDecodeError, JobError) as error:
+        print(f"Invalid job: {error}", file=sys.stderr)
+        return EXIT_INVALID_JOB
+
+    token = CancellationToken()
+
+    def on_signal(signum, frame):
+        token.cancel(f"signal {signal.Signals(signum).name}")
+
+    for name in ("SIGTERM", "SIGINT"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), on_signal)
+
+    observer = _JsonLinesObserver(args.events, secrets)
+    try:
+        result = run_job(job, observer=observer, cancellation=token, environ=environ)
+    except (JobError, ConfigError) as error:
+        print(f"Invalid job: {_scrub(str(error), secrets)}", file=sys.stderr)
+        return EXIT_INVALID_JOB
+    except Exception as error:  # report, never leak secrets
+        print(f"Runner error: {_scrub(f'{type(error).__name__}: {error}', secrets)}", file=sys.stderr)
+        return EXIT_RUNNER_ERROR
+    finally:
+        observer.close()
+
+    text = json.dumps(result, sort_keys=True, indent=2) + "\n"
+    if args.result:
+        with open(args.result, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    else:
+        sys.stdout.write(text)
+    return EXIT_CODES.get(result["outcome"], EXIT_RUNNER_ERROR)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    raise SystemExit(main())
