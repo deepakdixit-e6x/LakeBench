@@ -162,3 +162,11 @@ def test_load_modes_fail_before_any_queries_are_submitted(connector, mode):
         benchmark.run(mode=mode)
     connector.connection.cursor.assert_not_called()
     assert benchmark.results == []
+
+
+def test_connection_defaults_to_tls_on_443(connector):
+    """The access token must not go over plaintext unless the caller opts in."""
+    make_engine()
+    kwargs = connector.factory.call_args.kwargs
+    assert kwargs["port"] == 443
+    assert kwargs["secure"] is True

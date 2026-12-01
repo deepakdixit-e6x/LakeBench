@@ -22,9 +22,10 @@ class E6Data(BaseEngine):
     schema_name : str
         Database containing the benchmark tables.
     port : int, optional
-        Cluster port, normally 80 or 443.
+        Cluster port. Defaults to 443 (TLS).
     secure : bool, optional
-        Enable TLS for the connector.
+        Enable TLS for the connector. Defaults to True; the access token is sent to the
+        cluster, so plaintext (typically port 80) must be chosen explicitly.
     connection_options : mapping, optional
         Additional connector options, such as ssl_cert, cluster_name and grpc_options.
     total_cores : int, optional
@@ -55,8 +56,8 @@ class E6Data(BaseEngine):
         password: str,
         catalog_name: str,
         schema_name: str,
-        port: int = 80,
-        secure: bool = False,
+        port: int = 443,
+        secure: bool = True,
         connection_options: Optional[Mapping[str, Any]] = None,
         total_cores: Optional[int] = None,
         compute_size: Optional[str] = None,
