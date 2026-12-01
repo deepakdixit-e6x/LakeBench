@@ -117,6 +117,7 @@ class Plan:
         submit_delay=0.0,
         status_error=None,
         no_data=False,
+        status_delay=0.0,
     ):
         self.seconds = seconds
         self.tables = list(tables)
@@ -127,6 +128,7 @@ class Plan:
         self.submit_delay = submit_delay
         self.status_error = status_error
         self.no_data = no_data
+        self.status_delay = status_delay  # a status request that hangs (slow network)
 
 
 class Query:
@@ -152,6 +154,7 @@ class FakeServer:
         self.context = ["BENCH_WH", "BENCH_DB", "TPCH", "BENCH_ROLE", "9.40.1"]
         self.warehouses = [("BENCH_WH", "STARTED", "STANDARD", "X-Small", 1, 2, "STANDARD")]
         self.probe_error = None
+        self.arrow_error = None  # raised by fetch_arrow_batches (connector without Arrow support)
         self._counter = 0
 
     def plan(self, sql, **kwargs):
@@ -177,6 +180,8 @@ class FakeServer:
             return QueryStatus.NO_DATA
         if query.plan.status_error is not None:
             raise query.plan.status_error
+        if query.plan.status_delay:
+            time.sleep(query.plan.status_delay)
         if query.cancelled:
             return QueryStatus.ABORTED
         if query.plan.no_data:
@@ -262,6 +267,8 @@ class FakeCursor:
 
     # -- fetching --
     def fetch_arrow_batches(self):
+        if self.server.arrow_error is not None:
+            raise self.server.arrow_error
         if self._tables is None:
             raise NotSupportedError("result is not in Arrow format")
         return iter(self._tables)
@@ -644,18 +651,33 @@ def test_cancel_after_completion_is_already_completed_without_a_cancel_query():
     handle.close()
 
 
-def test_cancel_before_the_query_id_is_known_is_unknown_and_sent_on_arrival():
+def test_cancel_waits_briefly_for_the_query_id_and_sends_once():
     server = FakeServer()
     server.plan("SELECT slow", seconds=5, submit_delay=0.3)
     session = _engine(server).open_session()
     handle = session.submit("SELECT slow", deadline=time.monotonic() + 0.05)
     assert handle.native_id is None
-    assert handle.cancel() == CancelOutcome.UNKNOWN
+    assert handle.cancel() == CancelOutcome.CONFIRMED  # the ID arrived within the cancel's wait
     with pytest.raises(ExecutionError) as raised:
         list(handle.batches())
-    assert raised.value.code == "604"  # the deferred cancel stopped the query
-    assert server.cancels == [handle.native_id]
+    assert raised.value.code == "604"
     handle.close()
+    assert server.cancels == [handle.native_id]  # close does not cancel again
+
+
+def test_cancel_before_the_query_id_is_known_is_unknown_and_sent_on_arrival():
+    server = FakeServer()
+    server.plan("SELECT slow", seconds=5, submit_delay=0.4)
+    session = _engine(server).open_session()
+    handle = session.submit("SELECT slow", deadline=time.monotonic() + 0.05)
+    handle._cancel_id_wait_s = 0.05
+    assert handle.cancel() == CancelOutcome.UNKNOWN
+    assert server.cancels == []
+    with pytest.raises(ExecutionError) as raised:
+        list(handle.batches())  # sends the pending cancel once the ID appears
+    assert raised.value.code == "604"
+    handle.close()
+    assert server.cancels == [handle.native_id]  # exactly one SYSTEM$CANCEL_QUERY (review finding 5)
 
 
 def test_failed_cancel_is_unknown():
@@ -1019,3 +1041,76 @@ def test_real_connector_api_used_by_the_adapter_exists():
     terminal = {s.name for s in RealQueryStatus if not connection_class.is_still_running(s)}
     assert {"SUCCESS", "FAILED_WITH_ERROR", "FAILED_WITH_INCIDENT", "ABORTED"} <= terminal
     assert connection_class.is_still_running(RealQueryStatus.NO_DATA)
+
+
+# --- review fixes (PR #17) ------------------------------------------------------------------
+
+
+class MissingDependencyError(Error):
+    pass
+
+
+@pytest.mark.parametrize(
+    "arrow_error",
+    [
+        # 4.x: nanoarrow extension failed to import (CAN_USE_ARROW_RESULT_FORMAT = False).
+        ProgrammingError("The result set in Apache Arrow format is not supported for the platform.", errno=255003),
+        ProgrammingError("Currently SnowSQL doesn't support the result set in Apache Arrow format.", errno=255004),
+        MissingDependencyError("pyarrow is not installed"),  # 5.x requires_dependency(pyarrow)
+    ],
+)
+def test_connector_without_arrow_falls_back_to_exact_rows(arrow_error):
+    server = FakeServer()
+    server.arrow_error = arrow_error
+    server.plan("SELECT n", rows=[(Decimal("1.10"),), (None,), (Decimal("123456789012345678901234.56"),)])
+    session = _engine(server).open_session()
+    (attempt,) = _run(session, "SELECT n").attempts
+    assert (attempt.status, attempt.row_count) == ("succeeded", 3)
+    handle = session.submit("SELECT n")
+    assert list(handle.batches()) == [[(Decimal("1.10"),), (None,), (Decimal("123456789012345678901234.56"),)]]
+    handle.close()
+
+
+def test_other_arrow_errors_still_fail_the_query():
+    server = FakeServer()
+    server.arrow_error = ProgrammingError("chunk download failed", errno=250004)
+    (attempt,) = _run(_engine(server).open_session(), "SELECT 1").attempts
+    assert (attempt.status, attempt.error.code) == ("failed", "250004")
+
+
+def test_fallback_status_error_keeps_the_query_id():
+    server = FakeServer()
+    server.plan("SELECT x", final="FAILED_WITH_INCIDENT")  # status error without a connector error
+    handle = _engine(server).open_session().submit("SELECT x")
+    with pytest.raises(ExecutionError) as raised:
+        list(handle.batches())
+    assert (raised.value.code, raised.value.native_id) == ("FAILED_WITH_INCIDENT", handle.native_id)
+    assert handle.native_id in server.queries
+    handle.close()
+
+
+def test_session_close_leaves_the_connection_open_while_a_helper_still_runs():
+    server = FakeServer()
+    server.plan("SELECT slow", seconds=30, status_delay=1.0)
+    engine = _engine(server, cancel_timeout_s=0.1)
+    session = engine.open_session()
+    handle = session.submit("SELECT slow")
+    handle._close_wait_s = 0.1
+    started = time.monotonic()
+    session.close()
+    assert time.monotonic() - started < 1.0
+    assert handle.executing
+    assert not engine.connections[0].closed  # not closed under the running status request
+    assert not handle._cursor.closed
+
+
+def test_engine_rejects_reserved_session_parameters_in_any_case(fake_connector):
+    for name in ("Use_Cached_Result", "query_tag"):
+        with pytest.raises(ValueError, match="named engine parameter"):
+            Snowflake(**BASE, password="pw", session_parameters={name: "x"})
+    for option in ("numpy", "converter_class"):
+        with pytest.raises(ValueError, match="named engine parameters"):
+            Snowflake(**BASE, password="pw", connection_options={option: True})
+    with pytest.raises(ValueError, match="string, number or boolean"):
+        Snowflake(**BASE, password="pw", session_parameters={"TIMEZONE": {"x": 1}})
+    assert fake_connector == []

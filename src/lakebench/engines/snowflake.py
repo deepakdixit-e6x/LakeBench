@@ -22,7 +22,10 @@ RESERVED_CONNECTION_OPTIONS = (
     "account",
     "arrow_number_to_decimal",
     "authenticator",
+    # Converters decide numeric types (the numpy converter turns scaled NUMBER into float64).
+    "converter_class",
     "database",
+    "numpy",
     "password",
     "private_key",
     "private_key_file",
@@ -42,6 +45,10 @@ _PARAMETER_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _QUERY_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 #: Snowflake truncates nothing: QUERY_TAG longer than this is rejected by the server.
 _QUERY_TAG_MAX = 2000
+
+#: Connector errnos for "this installation cannot produce Arrow results" (4.x `errorcode`:
+#: ER_NO_ARROW_RESULT, ER_NO_PYARROW_SNOWSQL). The connector then requests JSON results.
+_NO_ARROW_ERRNOS = (255003, 255004)
 
 #: Query statuses after which a query cannot change any more (`QueryStatus` member names).
 _TERMINAL_STATUSES = frozenset({"SUCCESS", "FAILED_WITH_ERROR", "FAILED_WITH_INCIDENT", "ABORTED"})
@@ -144,18 +151,29 @@ def _status_name(status: Any) -> Optional[str]:
     return str(name) if name else (str(status) if status is not None else None)
 
 
+def _arrow_unavailable(error: BaseException) -> bool:
+    """Whether `fetch_arrow_batches()` failed only because this result cannot be read as Arrow."""
+    names = _class_names(error)
+    if "NotSupportedError" in names or "MissingDependencyError" in names or isinstance(error, IndexError):
+        return True
+    return getattr(error, "errno", None) in _NO_ARROW_ERRNOS
+
+
 def _arrow_or_row_batches(cursor, batch_rows: int) -> Iterator[Any]:
     """
     Streams the cursor's result as Arrow tables (`fetch_arrow_batches`), falling back to
-    row lists (`fetchmany`) when the result is not in Arrow format. Empty tables are skipped.
+    row lists (`fetchmany`) when the result is not in Arrow format or the connector cannot
+    produce Arrow at all (its nanoarrow extension failed to import, so it asked Snowflake
+    for JSON results). Rows come from the connector's default converter, which returns
+    `decimal.Decimal` for scaled NUMBER. Empty tables are skipped.
     """
     try:
         iterator = iter(cursor.fetch_arrow_batches())
         first = next(iterator, None)
     except Exception as error:
-        # Raised before any batch: the result is not Arrow (e.g. a JSON-format result), or
-        # (4.x connector) the result set has no batch to inspect for its format.
-        if "NotSupportedError" not in _class_names(error) and not isinstance(error, IndexError):
+        # Raised before any batch: the result is not Arrow (e.g. a JSON-format result), the
+        # connector has no Arrow support, or (4.x) the result set has no batch to inspect.
+        if not _arrow_unavailable(error):
             raise
         while True:
             rows = cursor.fetchmany(batch_rows)
@@ -222,7 +240,8 @@ class SnowflakeQueryHandle(ThreadedExecuteHandle):
 
     Cancellation runs `SELECT SYSTEM$CANCEL_QUERY('<sfqid>')` on a separate cursor and
     maps its answer with `cancel_outcome_from_answer`. A cancel that arrives before the
-    ID is known is `unknown`; it is remembered and sent as soon as the ID arrives.
+    ID is known uses `ThreadedExecuteHandle`'s pending cancel: it waits briefly for the ID,
+    otherwise answers `unknown` and is sent once the ID appears.
     """
 
     def __init__(
@@ -236,11 +255,8 @@ class SnowflakeQueryHandle(ThreadedExecuteHandle):
     ):
         self._session = session
         self._cursor = cursor
-        self._lock = threading.Lock()
         self._stop = threading.Event()
         self._sfqid: Optional[str] = None
-        self._cancel_pending = False
-        self._closed = False
         connection = session.connection
         engine = session.engine
         poll = engine._status_poll
@@ -255,13 +271,7 @@ class SnowflakeQueryHandle(ThreadedExecuteHandle):
             sfqid = sfqid or getattr(cursor, "sfqid", None)
             if not sfqid:
                 raise ExecutionError("Snowflake accepted the statement but returned no query ID.", category="unknown")
-            with self._lock:
-                self._sfqid = str(sfqid)
-                cancel_now = self._cancel_pending
-            if cancel_now:
-                # A cancel arrived while the submit request was in flight.
-                outcome = session._cancel_query(self._sfqid)
-                logger.info("Deferred cancel of Snowflake query %s: %s", self._sfqid, outcome.value)
+            self._sfqid = str(sfqid)
             self._wait_until_finished(connection, self._sfqid, poll)
             cursor.query_result(self._sfqid)
 
@@ -275,7 +285,7 @@ class SnowflakeQueryHandle(ThreadedExecuteHandle):
             execute=execute,
             read_native_id=lambda: self._sfqid,
             fetch=fetch,
-            cancel=lambda native_id: None,  # unused: cancel() is overridden
+            cancel=session._cancel_query,  # returns a CancelOutcome; never raises
             close=cursor.close,
             classify=lambda error, native_id: classify_snowflake_error(error, native_id, engine._secret_values()),
             deadline=deadline,
@@ -315,28 +325,20 @@ class SnowflakeQueryHandle(ThreadedExecuteHandle):
         if connection.is_an_error(status):
             # Raises the connector's ProgrammingError with Snowflake's errno and message.
             connection.get_query_status_throw_if_error(sfqid)
-            raise ExecutionError(f"Snowflake query {sfqid} ended with status {name}.", category="engine", code=name)
+            raise ExecutionError(
+                f"Snowflake query {sfqid} ended with status {name}.", category="engine", code=name, native_id=sfqid
+            )
 
     def cancel(self) -> CancelOutcome:
-        if self._finished:
-            return CancelOutcome.ALREADY_COMPLETED
-        with self._lock:
-            sfqid = self._sfqid
-            if not sfqid:
-                # Submission not acknowledged yet: send the cancel once the ID is known.
-                self._cancel_pending = True
-                return CancelOutcome.UNKNOWN
-        if self._done.is_set() and self._error is None:
+        if not self._finished and self._done.is_set() and self._error is None:
             # Status polling saw SUCCESS and the result is loaded: nothing left to cancel.
             return CancelOutcome.ALREADY_COMPLETED
-        self._cancel_sent = True
-        return self._session._cancel_query(sfqid)
+        return super().cancel()
 
     def close(self) -> None:
-        # Idempotent: the session also closes handles the runner already closed.
+        # Idempotent (the session also closes handles the runner already closed).
         if self._closed:
             return
-        self._closed = True
         if not self._done.is_set() and not self._cancel_sent:
             try:
                 self.cancel()
@@ -446,6 +448,15 @@ class SnowflakeSession:
                 handle.close()
             except Exception:
                 logger.warning("Closing Snowflake query %s failed", handle.native_id, exc_info=True)
+        running = [handle.native_id for handle in list(self._handles) if handle.executing]
+        if running:
+            # A helper thread still uses the connection (status request or result load):
+            # leave it open rather than closing it under that call.
+            logger.warning(
+                "Snowflake queries %s are still executing after close; leaving the session connection open",
+                running,
+            )
+            return
         self._close_connection()
 
 

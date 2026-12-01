@@ -78,11 +78,16 @@ mixed-case column names (`SearchPhrase`, `EventTime`, ...) likewise assume an un
 `lakebench_api` describes the engine as `snowflake` (flavor `warehouse`, rendering profile
 `snowflake`, query-only, `native_query_handle = "on_submit"`, `cancellation = "native"`).
 Its configuration schema has the context fields above and one `auth` alternative per
-method: `password` (`password`), `key_pair` (`private_key_file` or `private_key`, optional
-`private_key_passphrase`), `oauth` (`token`) and `pat` (`token`). Password, private key,
-passphrase, tokens and `connection_options` are marked secret (`writeOnly`,
-`x-lakebench-secret`); `connection_options` rejects the named connection arguments and
-`session_parameters` rejects `USE_CACHED_RESULT` and `QUERY_TAG`.
+method: `password` (`password`), `key_pair_file` (`private_key_file`, optional
+`private_key_passphrase`), `key_pair` (PEM `private_key`, optional `private_key_passphrase`),
+`oauth` (`token`) and `pat` (`token`). Password, private key, passphrase, tokens and
+`connection_options` are marked secret (`writeOnly`, `x-lakebench-secret`). The schema
+enforces what the engine checks: `connection_options` rejects the named connection
+arguments (and `numpy`/`converter_class`, which would change numeric types);
+`session_parameters` values must be strings, numbers or booleans and its keys must not be
+`USE_CACHED_RESULT` or `QUERY_TAG` in any letter case; `query_tag` is at most 2000
+characters; `status_poll_fraction` is below 1; and `status_poll_min_s <= status_poll_max_s`
+is checked by `validate_engine_config` as a cross-field rule.
 
 ## Result cache
 
@@ -122,7 +127,11 @@ that.
 - **Native query ID on submit**: see below. `SessionInfo.native_query_handle = "on_submit"`.
 - **Results**: `Cursor.fetch_arrow_batches()` (Snowflake result chunks as Arrow tables),
   with a `fetchmany()` fallback for results that are not in Arrow format (some `SHOW`/DDL
-  results). Every batch is consumed inside the timing boundary.
+  results) and for a connector that cannot produce Arrow at all (its nanoarrow extension
+  failed to import: `ProgrammingError` errno 255003/255004, or 5.x `MissingDependencyError`;
+  the connector then asks Snowflake for JSON results). Rows use the connector's default
+  converter, which returns `Decimal` for scaled NUMBER; `numpy`/`converter_class` options
+  are rejected for that reason. Every batch is consumed inside the timing boundary.
 - **Cancellation** (`cancellation = "native"`): `SELECT SYSTEM$CANCEL_QUERY('<sfqid>')` on a
   separate cursor of the session's connection (the connector declares `threadsafety = 2`:
   connections may be shared between threads, cursors may not), followed by one
@@ -139,14 +148,17 @@ that.
   | anything else, an error, or no answer within `cancel_timeout_s` | | `unknown` |
 
   When status polling has already seen `SUCCESS`, `cancel()` answers `already_completed`
-  without a request. A cancel before Snowflake has returned the query ID is `unknown`; it
-  is remembered and `SYSTEM$CANCEL_QUERY` is sent as soon as the ID arrives.
+  without a request. A cancel before Snowflake has returned the query ID uses
+  `ThreadedExecuteHandle`'s pending cancel: it waits up to 5 s for the ID and sends the
+  cancel then; otherwise it answers `unknown` and the cancel is sent as soon as the ID
+  arrives. Either way `SYSTEM$CANCEL_QUERY` is sent at most once per query.
   `Cursor.abort_query()` is not used: it returns a bare boolean whose meaning differs
   between connector 4.x (request accepted) and 5.x (query aborted).
 - **Close cannot stall**: closing a handle whose query still runs cancels it, stops status
   polling and closes the cursor once the helper thread exits (at most 30 s; the cursor is
   left open rather than closed under a running call). Closing a session closes its open
-  handles first, then the connection.
+  handles first, then the connection; if a helper thread is still inside a connector call
+  after that wait, the connection is left open with a warning instead.
 - **Errors**: `ProgrammingError` and other `DatabaseError`s are `engine` errors with
   `code` = the connector's `errno` (for example `2003` object does not exist, `604` SQL
   execution canceled). `OperationalError` and HTTP/transport failures are `connection`
