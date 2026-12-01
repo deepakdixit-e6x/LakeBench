@@ -273,3 +273,11 @@ row only after validation status is known (LB-VAL-05). Validation methods themse
 - **Shuffled order** is drawn once per run from `seed` and reused for every pass.
 - **Legacy mapping** (`to_timer_results`) reports a wrong-result validation as `success=False`,
   matching the existing dbOlympics behaviour.
+- **Cancel accepted, stream ends quietly**: if the watcher fired and the handle reported
+  `confirmed` or `requested`, an attempt whose stream ended without an error is recorded as
+  `cancelled`/`timed_out`, not `succeeded`, because the result may be partial. Only a handle
+  answering `already_completed` (or `unsupported`/`unknown`) keeps a completed attempt
+  `succeeded`.
+- **Legacy adapter** cancellation is `unsupported` (its query has finished inside `submit`).
+- **Engine timings** are read before `handle.close()`; that read is excluded from
+  `client_duration_ns`.
