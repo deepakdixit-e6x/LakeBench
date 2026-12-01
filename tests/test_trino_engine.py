@@ -59,6 +59,10 @@ class HttpError(Exception):
     pass
 
 
+class OperationalError(Exception):
+    """trino.exceptions.OperationalError: fetchone() re-raises HttpError as this."""
+
+
 class FakeQuery:
     def __init__(self):
         self.query_id = None
@@ -80,6 +84,7 @@ class FakeCursor:
         self.cancel_calls = 0
         self.closed = False
         self.sql = None
+        self.query_id_value = "20261201_000000_00001_abcde"
 
     @property
     def query_id(self):
@@ -94,15 +99,19 @@ class FakeCursor:
         self._query = FakeQuery()
         if self.post_error:
             raise self.post_error
-        self._query.query_id = "20261201_000000_00001_abcde"
+        self._query.query_id = self.query_id_value
         if self._cancel_event.wait(self.exec_seconds):
-            raise TrinoUserError("USER_CANCELED", self._query.query_id)
+            # Like TrinoQuery.execute(): the wait loop exits quietly once cancelled; the
+            # server's USER_CANCELED arrives with the next page, i.e. on iteration.
+            return self
         if self.execute_error:
             raise self.execute_error
         return self
 
     def __iter__(self):
         def rows():
+            if self._query.cancelled:
+                raise TrinoUserError("USER_CANCELED", self._query.query_id)
             yield from self.rows
             self._query.finished = True
 
@@ -340,17 +349,65 @@ def test_cancel_after_completion_is_already_completed():
     assert handle.cancel() == CancelOutcome.ALREADY_COMPLETED
 
 
-def test_cancel_before_the_coordinator_accepts_is_unknown():
-    class SlowPost(FakeCursor):
-        def execute(self, sql):
-            self._query = FakeQuery()
-            time.sleep(0.3)
-            return super().execute(sql)
+class SlowPost(FakeCursor):
+    """The coordinator answers the POST (assigning the query ID) only after `post_s`."""
 
-    cursor = SlowPost(exec_seconds=0)
+    def __init__(self, post_s, **kwargs):
+        super().__init__(**kwargs)
+        self.post_s = post_s
+
+    def execute(self, sql):
+        self._query = FakeQuery()
+        query = self._query
+        time.sleep(self.post_s)
+        self._query = None  # FakeCursor.execute creates the query again
+        result = super().execute(sql)
+        self._query.cancelled = self._query.cancelled or query.cancelled
+        return result
+
+
+def test_cancel_before_the_query_id_is_sent_once_the_id_appears():
+    cursor = SlowPost(post_s=0.3, exec_seconds=5)
     handle = _engine(cursor).open_session().submit("SELECT 1", deadline=time.monotonic() + 0.05)
     assert handle.native_id is None
+    started = time.monotonic()
+    assert handle.cancel() == CancelOutcome.REQUESTED  # waited for the ID, then sent
+    assert time.monotonic() - started < 2
+    assert handle.native_id == "20261201_000000_00001_abcde"
+    with pytest.raises(ExecutionError) as raised:
+        list(handle.batches())
+    assert raised.value.code == "USER_CANCELED"
+    handle.close()
+
+
+def test_runner_deadline_before_the_query_id_still_cancels():
+    cursor = SlowPost(post_s=0.4, exec_seconds=5)
+    result = _run(_engine(cursor).open_session(), "SELECT 1", plan=RunPlan(query_timeout_s=0.1))
+    (attempt,) = result.attempts
+    assert (attempt.status, attempt.cancel_outcome) == ("timed_out", "requested")
+    assert attempt.native_id == "20261201_000000_00001_abcde"
+    assert attempt.client_duration_ns < 3_000_000_000
+
+
+def test_cancel_stays_unknown_when_the_query_never_gets_an_id():
+    cursor = FakeCursor(exec_seconds=0)
+    cursor.query_id_value = None  # e.g. the POST never returned an ID before execute ended
+    handle = _engine(cursor).open_session().submit("SELECT 1")
     assert handle.cancel() == CancelOutcome.UNKNOWN
+    with pytest.raises(ExecutionError, match="before the engine assigned a query ID"):
+        list(handle.batches())
+    handle.close()
+
+
+def test_cancel_during_execute_returns_quietly_and_fails_on_iteration():
+    """trino 0.340.0: execute() returns after a cancel; USER_CANCELED surfaces when fetching."""
+    cursor = FakeCursor(exec_seconds=5)
+    handle = _engine(cursor).open_session().submit("SELECT 1")
+    assert handle.cancel() == CancelOutcome.REQUESTED
+    assert not handle.executing or handle._done.wait(1)
+    with pytest.raises(ExecutionError) as raised:
+        list(handle.batches())
+    assert (raised.value.category, raised.value.code) == ("engine", "USER_CANCELED")
     handle.close()
 
 
@@ -415,6 +472,11 @@ def test_transport_error_mid_query_is_unknown_and_not_retried():
         (HttpError("error 401: Unauthorized"), "engine", "HTTP_401"),
         (type("ConnectionError", (OSError,), {})("reset"), "connection", "ConnectionError"),
         (ValueError("bad decimal"), "client", "ValueError"),
+        # Review finding 2: fetchone()/fetchall() wrap HttpError in OperationalError(str(err)).
+        (OperationalError("error 503: service unavailable"), "connection", "OperationalError"),
+        (OperationalError("error 502: bad gateway"), "connection", "OperationalError"),
+        (OperationalError("error 401: Unauthorized"), "engine", "HTTP_401"),
+        (OperationalError("Cancel query failed; no running query"), "client", "OperationalError"),
     ],
 )
 def test_error_classification(error, category, code):
@@ -559,3 +621,109 @@ def test_execute_sql_query_classifies_errors_and_closes_the_cursor():
         engine.execute_sql_query("SELECT 1")
     assert raised.value.category == "connection"
     assert cursor.closed
+
+
+# --- review findings (PR #16) ---------------------------------------------------------------
+
+
+def test_wrapped_http_5xx_while_fetching_is_a_connection_error():
+    cursor = FakeCursor(exec_seconds=0)
+    cursor.rows = None  # iteration raises below
+
+    def failing_iter():
+        raise OperationalError("error 503: service unavailable")
+        yield  # pragma: no cover
+
+    cursor.__class__ = type("Wrapped503", (FakeCursor,), {"__iter__": lambda self: failing_iter()})
+    engine = _engine()
+    engine.connection = FakeConnection([cursor])
+    with pytest.raises(ExecutionError) as raised:
+        engine.execute_sql_query("SELECT 1")
+    assert raised.value.category == "connection"
+
+
+class IgnoresCancel(FakeCursor):
+    """A cursor whose execute() keeps running after cancel (e.g. a hung HTTP call)."""
+
+    def cancel(self):
+        self.cancel_calls += 1
+
+    def close(self):
+        self.closed = True
+
+
+def test_session_close_never_closes_the_connection_under_a_running_execute(caplog):
+    cursor = IgnoresCancel(exec_seconds=3.0)
+    engine = _engine(cursor)
+    session = engine.open_session()
+    handle = session.submit("SELECT 1")
+    handle._close_wait_s = 0.1
+    with caplog.at_level("WARNING"):
+        session.close()
+    assert not cursor.closed  # the cursor is still in use by execute()
+    assert not engine.connections[0].closed
+    assert "still executing" in caplog.text
+    assert handle._done.wait(5)
+    handle.close()  # a later close really closes the cursor
+    assert cursor.closed
+
+
+def test_handle_close_is_idempotent():
+    cursor = FakeCursor()
+    handle = _engine(cursor).open_session().submit("SELECT 1")
+    assert sum(len(b) for b in handle.batches()) == 3
+    handle.close()
+    calls = cursor.cancel_calls
+    handle.close()
+    assert cursor.cancel_calls == calls
+
+
+@pytest.mark.parametrize(
+    ("host", "kwargs", "expected"),
+    [
+        ("https://trino.example.com", {}, ("trino.example.com", "https", 443)),
+        ("http://localhost:18080", {}, ("localhost", "http", 18080)),
+        ("http://localhost", {"http_scheme": "https"}, ("localhost", "http", 8080)),
+        ("https://trino.example.com/", {"port": 8443}, ("trino.example.com", "https", 8443)),
+    ],
+)
+def test_url_hosts_decide_scheme_and_port(fake_trino, host, kwargs, expected):
+    Trino(host=host, catalog_name="c", schema_name="s", user="u", engine_version="483", **kwargs)
+    (call,) = fake_trino
+    assert (call["host"], call["http_scheme"], call["port"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("host", "kwargs", "message"),
+    [
+        ("http://trino.example.com", {"password": "p"}, "only sent over https"),
+        ("http://trino.example.com:8080", {"port": 9090}, "disagree"),
+        ("https://trino.example.com/v1", {}, "must not contain a path"),
+        ("ftp://trino.example.com", {}, "hostname or an http"),
+    ],
+)
+def test_url_hosts_are_validated(fake_trino, host, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        Trino(host=host, catalog_name="c", schema_name="s", user="u", **kwargs)
+
+
+@pytest.mark.parametrize("timeout", [0, -1, True, "10"])
+def test_request_timeout_must_be_positive(fake_trino, timeout):
+    with pytest.raises(ValueError, match="request_timeout"):
+        Trino(host="h", catalog_name="c", schema_name="s", user="u", request_timeout=timeout)
+
+
+def test_galaxy_url_host_is_recognised(fake_trino, caplog):
+    with caplog.at_level("WARNING", logger="lakebench.engines.trino"):
+        StarburstGalaxy(
+            host="https://acme-bench.trino.galaxy.starburst.io",
+            catalog_name="c",
+            schema_name="s",
+            user="me@example.com/r",
+            password="p",
+        )
+    assert "not a Galaxy address" not in caplog.text
+    assert fake_trino[-1]["host"] == "acme-bench.trino.galaxy.starburst.io"
+    with caplog.at_level("WARNING", logger="lakebench.engines.trino"):
+        StarburstGalaxy(host="trino.example.com", catalog_name="c", schema_name="s", user="u/r", password="p")
+    assert "not a Galaxy address" in caplog.text

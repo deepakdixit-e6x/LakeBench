@@ -45,7 +45,8 @@ print(benchmark.last_run_result.attempts[0].engine_timings_ns)
 Configuration:
 
 - `host`, `port` (443 for https, 8080 for http when omitted), `http_scheme` (`https`
-  default). Credentials are refused over plain http.
+  default). A host given as a URL (`http://localhost:18080`) decides the scheme and port.
+  Credentials are refused over plain http. `request_timeout` must be positive.
 - Authentication, all non-interactive: `password` (HTTP basic), `access_token` (sent as
   a bearer token; works for JWT and for an OAuth 2.0 access token obtained elsewhere), or
   none (an unsecured coordinator, e.g. the local container). The client's interactive
@@ -77,8 +78,10 @@ Configuration:
 - **Cancellation**: `Cursor.cancel()` sends `DELETE` on the query's current `nextUri`,
   which Trino turns into `USER_CANCELED`. It issues a single request on the
   connection's `requests` session and is safe to call from the runner's watcher thread
-  (verified live). If the cancel races the client setting `nextUri`, it is retried for
-  up to 1 s; without a query ID the outcome is `unknown`. The outcome is `requested`
+  (verified live). A cancel issued before the coordinator assigned the query ID waits
+  for the ID (up to 5 s, then it stays pending and is sent as soon as the ID appears;
+  results are not returned meanwhile). If the cancel races the client setting `nextUri`,
+  it is retried for up to 1 s. The outcome is `requested`
   (the server confirmation is not awaited); `already_completed` once the last page
   has arrived.
 - **Results**: rows are fetched in batches of 10,000 row lists. The client converts
@@ -90,8 +93,8 @@ Configuration:
   Missing fields stay `None`. State, node count, splits, processed rows/bytes, peak
   memory and spilled bytes go to the attempt's `extensions.engine`.
 - **Errors**: Trino query errors are `engine` errors with Trino's error name as the code
-  (`SYNTAX_ERROR`, `USER_CANCELED`, ...). Transport failures and HTTP 5xx are
-  `connection` errors (recorded as `unknown`, never resubmitted); other HTTP statuses
+  (`SYNTAX_ERROR`, `USER_CANCELED`, ...). Transport failures and HTTP 5xx (also when the
+  client re-raises them as `OperationalError`) are `connection` errors (recorded as `unknown`, never resubmitted); other HTTP statuses
   are `engine`; local decoding errors are `client`.
 
 ## Local qualification with Docker

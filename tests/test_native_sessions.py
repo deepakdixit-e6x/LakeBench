@@ -15,6 +15,7 @@ from lakebench.engines.databricks_sql_warehouse import DatabricksSQLWarehouse, D
 from lakebench.engines.e6data import E6Data, E6DataSession
 from lakebench.execution import (
     CancellationToken,
+    CancelOutcome,
     ExecutionError,
     RunPlan,
     SessionCapable,
@@ -344,3 +345,104 @@ def test_e6data_error_keeps_original_exception_type():
     cursor = FakeE6Cursor(execute_error=ValueError("bad decode"))
     attempt = _run(_e6_engine(cursor).open_session(), "SELECT 1").attempts[0]
     assert attempt.error.code == "ValueError"
+
+
+# --- cancel before the native ID exists (PR #16 review) --------------------------------------
+
+
+class LateIdSdk:
+    """Fake SDK: publishes its query ID only after `id_after_s`, then runs until cancelled."""
+
+    def __init__(self, id_after_s, exec_seconds=5.0, never_id=False):
+        self.id_after_s = id_after_s
+        self.exec_seconds = exec_seconds
+        self.never_id = never_id
+        self.query_id = None
+        self.cancelled = threading.Event()
+        self.cancel_ids = []
+        self.closed = False
+
+    def execute(self):
+        time.sleep(self.id_after_s)
+        if not self.never_id:
+            self.query_id = "late-1"
+        if self.cancelled.wait(self.exec_seconds):
+            raise RuntimeError("cancelled by server")
+
+    def fetch(self):
+        yield [(1,)]
+
+    def cancel(self, native_id):
+        self.cancel_ids.append(native_id)
+        self.cancelled.set()
+
+    def handle(self, **kwargs):
+        from lakebench.execution.threaded import ThreadedExecuteHandle
+
+        return ThreadedExecuteHandle(
+            execute=self.execute,
+            read_native_id=lambda: self.query_id,
+            fetch=self.fetch,
+            cancel=self.cancel,
+            close=lambda: setattr(self, "closed", True),
+            id_wait_s=0.01,
+            **kwargs,
+        )
+
+
+def test_cancel_before_the_id_waits_for_it_and_sends_it():
+    sdk = LateIdSdk(id_after_s=0.3)
+    handle = sdk.handle()
+    assert handle.native_id is None
+    assert handle.cancel() == CancelOutcome.REQUESTED
+    assert sdk.cancel_ids == ["late-1"]
+    with pytest.raises(RuntimeError, match="cancelled by server"):
+        list(handle.batches())
+    handle.close()
+
+
+def test_pending_cancel_is_sent_by_batches_when_the_id_appears_late():
+    sdk = LateIdSdk(id_after_s=0.4)
+    handle = sdk.handle(cancel_id_wait_s=0.05)
+    assert handle.cancel() == CancelOutcome.UNKNOWN  # not sent yet, so not "requested"
+    assert sdk.cancel_ids == []
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="cancelled by server"):
+        list(handle.batches())  # delivers the pending cancel as soon as the ID exists
+    assert sdk.cancel_ids == ["late-1"]
+    assert time.monotonic() - started < 2
+    handle.close()
+
+
+def test_undeliverable_cancel_stops_batches_and_stays_unknown():
+    sdk = LateIdSdk(id_after_s=0, exec_seconds=0.1, never_id=True)
+    handle = sdk.handle(cancel_id_wait_s=0.01)
+    assert handle.cancel() == CancelOutcome.UNKNOWN
+    with pytest.raises(ExecutionError, match="before the engine assigned a query ID"):
+        list(handle.batches())
+    assert sdk.cancel_ids == []
+    handle.close()
+
+
+def test_cancel_callable_may_report_its_own_outcome():
+    sdk = LateIdSdk(id_after_s=0)
+    sdk.cancel = lambda native_id: CancelOutcome.ALREADY_COMPLETED
+    handle = sdk.handle()
+    handle._done.wait(0.1)
+    assert handle.cancel() == CancelOutcome.ALREADY_COMPLETED
+
+
+def test_runner_deadline_before_the_id_still_cancels_e6data():
+    class SlowPrepare(FakeE6Cursor):
+        def execute(self, sql):
+            time.sleep(1.2)  # prepare takes longer than the submit ID wait and the deadline
+            return super().execute(sql)
+
+    cursor = SlowPrepare(exec_seconds=10)
+    started = time.monotonic()
+    result = _run(_e6_engine(cursor).open_session(), "SELECT 1", plan=RunPlan(query_timeout_s=0.2))
+    (attempt,) = result.attempts
+    assert (attempt.status, attempt.cancel_outcome) == ("timed_out", "requested")
+    assert cursor.cancel_ids == ["e6-query-1"]
+    assert attempt.native_id == "e6-query-1"
+    assert time.monotonic() - started < 4

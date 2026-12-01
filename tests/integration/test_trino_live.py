@@ -379,3 +379,14 @@ def test_every_rendered_query_plans(tpch_engine, name, schema):
     for query_name, message in failures.items():
         print(f"  {query_name}: {message}")
     assert set(failures) == set(KNOWN_EXPLAIN_FAILURES[name])
+
+
+def test_url_host_sets_scheme_and_port():
+    pytest.importorskip("trino")
+    from lakebench.engines.trino import Trino
+
+    engine = Trino(host=URL, user="lakebench", catalog_name="tpch", schema_name="tiny")
+    assert (engine.http_scheme, engine.port) == (urlparse(URL).scheme, urlparse(URL).port)
+    assert engine.version not in ("", "unknown")
+    assert engine.execute_sql_query("SELECT * FROM nation")["row_count"] == "25"
+    engine.close()

@@ -296,5 +296,11 @@ row only after validation status is known (LB-VAL-05). Validation methods themse
   `id_wait_s` (1 s, capped by the deadline) for the SDK to publish an ID, so the watcher can
   always cancel. Cancel uses the live ID (SDKs may re-prepare). Closing a handle whose query is
   still running cancels it first and never closes a cursor under a running `execute()`.
+- **Cancel before the native ID exists** (PR #16 review): `ThreadedExecuteHandle.cancel()` waits
+  up to `cancel_id_wait_s` (5 s) for the SDK to publish the ID and then sends the cancel. If the
+  ID is still missing the cancel stays pending: `batches()` sends it as soon as the ID appears,
+  and raises instead of returning results while it is undelivered. The outcome is `requested`
+  only when a cancel was actually sent, otherwise `unknown`. A cancel callable may return its own
+  `CancelOutcome` (e.g. `already_completed`).
 - **DuckDB cancel race**: DuckDB clears an interrupt issued before a query starts, so the handle
   also enforces a pending cancel before execution and between batches.

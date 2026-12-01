@@ -8,6 +8,7 @@ import re
 import time
 import weakref
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
+from urllib.parse import urlparse
 
 from ..execution.cancel import CancelOutcome
 from ..execution.session import ExecutionError, SessionInfo
@@ -64,6 +65,9 @@ _STATS_TELEMETRY = (
 _CONNECTION_ERRORS = ("TrinoConnectionError", "HttpError", "RequestException", "ConnectionError", "Timeout")
 
 
+_HTTP_STATUS = re.compile(r"^error (\d{3})")
+
+
 def _class_names(error: BaseException) -> List[str]:
     return [cls.__name__ for cls in type(error).__mro__]
 
@@ -87,8 +91,10 @@ def classify_trino_error(error: BaseException, native_id: Optional[str]) -> Exec
         query_id = getattr(error, "query_id", None) or native_id
         code = getattr(error, "error_name", None) or type(error).__name__
         return ExecutionError(message, category="engine", code=code, native_id=query_id)
-    if "HttpError" in names:
-        status = re.match(r"^error (\d{3})", message)
+    status = _HTTP_STATUS.match(message)
+    if "HttpError" in names or ("OperationalError" in names and status):
+        # fetchone()/fetchall() re-raise HttpError as OperationalError(str(err)), so the
+        # status is read from the message ("error 503: ...") in both cases.
         if status and not status.group(1).startswith("5"):
             return ExecutionError(message, category="engine", code=f"HTTP_{status.group(1)}", native_id=native_id)
         return ExecutionError(message, category="connection", code=type(error).__name__, native_id=native_id)
@@ -111,6 +117,30 @@ def _stats_to_telemetry(stats: Optional[Mapping[str, Any]]) -> Dict[str, str]:
     return {key: str(stats[field]) for key, field in _STATS_TELEMETRY if stats.get(field) is not None}
 
 
+def _cancel_cursor(cursor, retry_s: float = 1.0) -> CancelOutcome:
+    """
+    `DELETE`s the query's `nextUri` through `Cursor.cancel()`.
+
+    The client publishes the query ID a moment before it stores `nextUri`; a cancel in
+    that gap is a silent no-op, so it is retried until the client reports the query
+    cancelled or finished. The cursor exposes no public query object: `_query` is the
+    client's `TrinoQuery` (trino 0.340.0, the pinned version), whose `cancelled` and
+    `finished` properties are public.
+    """
+    query = getattr(cursor, "_query", None)
+    give_up = time.monotonic() + retry_s
+    while True:
+        cursor.cancel()  # raises on an unexpected response; the runner records unknown
+        if query is None or getattr(query, "cancelled", False):
+            return CancelOutcome.REQUESTED
+        if getattr(query, "finished", False):
+            # Trino sent the last page: the query is complete on the server.
+            return CancelOutcome.ALREADY_COMPLETED
+        if time.monotonic() >= give_up:
+            return CancelOutcome.UNKNOWN
+        time.sleep(0.01)
+
+
 class TrinoQueryHandle(ThreadedExecuteHandle):
     """
     One query on a trino DB-API cursor (ADR-0002 session contract).
@@ -120,9 +150,10 @@ class TrinoQueryHandle(ThreadedExecuteHandle):
     helper thread (`ThreadedExecuteHandle`) so the query ID is observable on submit.
 
     Cancellation calls `Cursor.cancel()`, which sends `DELETE` to the query's current
-    `nextUri`; Trino then fails the query with `USER_CANCELED`. The client sets the
-    URI in the same step as the query ID, so a cancel that races that update is retried
-    briefly. `Cursor.cancel()` only reads the URI and issues one request on the
+    `nextUri`; Trino then fails the query with `USER_CANCELED`. A cancel requested
+    before the coordinator assigned the ID is held by `ThreadedExecuteHandle` and sent
+    once the ID appears; a cancel racing the client storing `nextUri` is retried
+    (`_cancel_cursor`). `Cursor.cancel()` only reads the URI and issues one request on the
     connection's `requests` session (urllib3's pool is thread-safe), so calling it from
     the runner's watcher thread while the helper thread fetches is safe.
     """
@@ -143,43 +174,12 @@ class TrinoQueryHandle(ThreadedExecuteHandle):
             execute=lambda: cursor.execute(sql),
             read_native_id=lambda: cursor.query_id,
             fetch=fetch,
-            cancel=lambda native_id: None,  # unused: cancel() is overridden
+            cancel=lambda native_id: _cancel_cursor(cursor),
             close=cursor.close,
             classify=classify_trino_error,
             deadline=deadline,
             thread_name="lakebench-trino-execute",
         )
-
-    def cancel(self, retry_s: float = 1.0) -> CancelOutcome:
-        if self._finished:
-            return CancelOutcome.ALREADY_COMPLETED
-        native_id = self._current_id() or self.native_id
-        if not native_id:
-            # Not yet accepted by the coordinator: there is nothing to DELETE.
-            return CancelOutcome.UNKNOWN
-        self._cancel_sent = True
-        # The client exposes no public "query" object; `_query` is TrinoQuery
-        # (trino 0.340.0, the pinned version), whose `cancelled`/`finished` are public.
-        query = getattr(self._cursor, "_query", None)
-        give_up = time.monotonic() + retry_s
-        while True:
-            self._cursor.cancel()  # raises on an unexpected response; the runner records unknown
-            if query is None or getattr(query, "cancelled", False):
-                return CancelOutcome.REQUESTED
-            if getattr(query, "finished", False):
-                # Trino sent the last page: the query is complete on the server.
-                return CancelOutcome.ALREADY_COMPLETED
-            if time.monotonic() >= give_up:
-                return CancelOutcome.UNKNOWN
-            time.sleep(0.01)
-
-    def close(self) -> None:
-        # Idempotent: the session closes handles the runner may already have closed, and a
-        # second Cursor.close() would DELETE an already-cancelled query again.
-        if getattr(self, "_closed", False):
-            return
-        self._closed = True
-        super().close()
 
     def _stats(self) -> Mapping[str, Any]:
         try:
@@ -268,6 +268,10 @@ class TrinoSession:
                 handle.close()
             except Exception:
                 logger.warning("Closing Trino query %s failed", handle.native_id, exc_info=True)
+        running = [handle.native_id for handle in list(self._handles) if handle.executing]
+        if running:
+            logger.warning("Queries %s are still executing; leaving this session's connection open for them.", running)
+            return
         self._connection.close()
 
 
@@ -278,6 +282,30 @@ def _package_version(package: str) -> Optional[str]:
         return version(package)
     except Exception:
         return None
+
+
+def _resolve_endpoint(host: str, http_scheme: str, port: Optional[int]):
+    """
+    Returns (hostname, scheme, port). A host given as a URL decides the scheme (and the
+    port, if it has one), as the trino client does; otherwise `http_scheme` applies and
+    the port defaults to 443 (https) or 8080 (http).
+    """
+    if "://" in host:
+        parsed = urlparse(host)
+        if parsed.scheme not in ("https", "http") or not parsed.hostname:
+            raise ValueError("host must be a hostname or an http(s):// URL.")
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.username:
+            raise ValueError("host URL must not contain a path, query or credentials.")
+        if parsed.port is not None and port is not None and parsed.port != port:
+            raise ValueError("host URL port and port disagree.")
+        http_scheme = parsed.scheme
+        port = parsed.port if parsed.port is not None else port
+        host = parsed.hostname
+    if http_scheme not in ("https", "http"):
+        raise ValueError("http_scheme must be 'https' or 'http'.")
+    if port is None:
+        port = 443 if http_scheme == "https" else 8080
+    return host, http_scheme, port
 
 
 def _non_empty(name: str, value) -> str:
@@ -374,12 +402,17 @@ class Trino(BaseEngine):
         _non_empty("catalog_name", catalog_name)
         _non_empty("schema_name", schema_name)
         _non_empty("user", user)
-        if http_scheme not in ("https", "http"):
-            raise ValueError("http_scheme must be 'https' or 'http'.")
+        host, http_scheme, port = _resolve_endpoint(host, http_scheme, port)
         if password is not None and access_token is not None:
             raise ValueError("Specify only one of password or access_token.")
         if (password is not None or access_token is not None) and http_scheme != "https":
-            raise ValueError("Credentials are only sent over https; set http_scheme='https'.")
+            raise ValueError("Credentials are only sent over https; use an https endpoint.")
+        if request_timeout is not None and (
+            isinstance(request_timeout, bool)
+            or not isinstance(request_timeout, (int, float))
+            or not request_timeout > 0
+        ):
+            raise ValueError("request_timeout must be a positive number of seconds when supplied.")
         if total_cores is not None and (
             isinstance(total_cores, bool) or not isinstance(total_cores, int) or total_cores <= 0
         ):
@@ -396,7 +429,7 @@ class Trino(BaseEngine):
 
         super().__init__()
         self.host = host
-        self.port = port if port is not None else (443 if http_scheme == "https" else 8080)
+        self.port = port
         self.http_scheme = http_scheme
         self.catalog_name = catalog_name
         self.schema_name = schema_name
@@ -632,7 +665,8 @@ class StarburstGalaxy(Trino):
             if "/" in user:
                 raise ValueError("user already names a role ('<user>/<role>'); do not also pass role.")
             user = f"{user}/{role}"
-        if not str(host).lower().rstrip("/").endswith(self.GALAXY_HOST_SUFFIX):
+        hostname = (urlparse(host).hostname if "://" in str(host) else None) or str(host)
+        if not hostname.lower().rstrip(".").endswith(self.GALAXY_HOST_SUFFIX):
             logger.warning("Host %s is not a Galaxy address; check the cluster's connection details.", host)
         super().__init__(
             host=host,
