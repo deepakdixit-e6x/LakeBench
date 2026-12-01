@@ -84,3 +84,37 @@ def test_star_query_selection_is_accepted(runner, monkeypatch, tmp_path):
     monkeypatch.setattr(engines, "E6Data", MagicMock(side_effect=RuntimeError("stop after validation")))
     with pytest.raises(RuntimeError, match="stop after validation"):
         runner.main(BASE_ARGS + ["--queries", "*", "--output", str(tmp_path / "r.json")])
+
+
+def test_schema_defaults_from_scale_factor(runner):
+    assert runner.parse_args(BASE_ARGS).schema == "tpcds_1000_delta"
+    assert runner.parse_args(BASE_ARGS + ["--scale-factor", "100"]).schema == "tpcds_100_delta"
+    assert runner.parse_args(BASE_ARGS + ["--scale-factor", "100", "--schema", "x"]).schema == "x"
+
+
+def test_star_cannot_be_mixed_with_names(runner):
+    with pytest.raises(SystemExit, match="cannot be combined"):
+        runner.main(BASE_ARGS + ["--queries", "*", "q3"])
+
+
+def test_interrupt_is_recorded_and_salvage_failure_does_not_mask_it(runner, monkeypatch, tmp_path):
+    import lakebench.benchmarks as benchmarks
+    import lakebench.engines as engines
+
+    engine = MagicMock()
+    engine.__enter__.return_value = engine
+    monkeypatch.setattr(engines, "E6Data", MagicMock(return_value=engine))
+    benchmark = MagicMock()
+    benchmark.results = [{"test_item": "q1", "success": True}]
+    benchmark.query_list = ["q1", "q2"]
+    benchmark.timer.results = [("Query", "q2")]
+    benchmark.run.side_effect = KeyboardInterrupt()
+    benchmark.post_results.side_effect = RuntimeError("post failed")
+    monkeypatch.setattr(benchmarks, "TPCDS", MagicMock(return_value=benchmark, QUERY_REGISTRY={"q1", "q2"}))
+    output = tmp_path / "report.json"
+
+    with pytest.raises(KeyboardInterrupt):
+        runner.main(BASE_ARGS + ["--output", str(output)])
+
+    report = json.loads(output.read_text())
+    assert report["error"].startswith("KeyboardInterrupt")

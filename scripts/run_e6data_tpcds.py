@@ -1,4 +1,4 @@
-"""Run TPC-DS SF1000 queries on existing e6data Delta tables.
+"""Run TPC-DS queries on existing e6data Delta tables (SF1000 by default).
 
 Example:
     uv run --extra e6data python scripts/run_e6data_tpcds.py --catalog YOUR_CATALOG
@@ -33,7 +33,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--username", default=os.environ.get("E6DATA_USERNAME"), help="Account email, or E6DATA_USERNAME."
     )
-    parser.add_argument("--schema", default="tpcds_1000_delta", help="Existing database (default: tpcds_1000_delta).")
+    parser.add_argument(
+        "--schema", help="Existing database (default: tpcds_<scale-factor>_delta, e.g. tpcds_1000_delta)."
+    )
     parser.add_argument("--port", type=positive_int, help="Cluster port (default: 443, or 80 with --insecure).")
     parser.add_argument("--insecure", action="store_true", help="Use plaintext instead of TLS.")
     parser.add_argument(
@@ -47,7 +49,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--queries",
         nargs="+",
-        help="Optional query subset, e.g. --queries q3 q6, or '*' for all queries. Default: full stream 0.",
+        help="Optional query subset, e.g. --queries q3 q6, or '*' alone for every query in registry order. "
+        "Default: full stream 0.",
     )
     parser.add_argument("--iterations", type=positive_int, default=1, help="Number of measured runs (default: 1).")
     parser.add_argument(
@@ -60,6 +63,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             parser.error(f"Supply --{name} or set E6DATA_{name.upper()}.")
     if not os.environ.get("E6DATA_TOKEN", "").strip():
         parser.error("Set E6DATA_TOKEN to your e6data access token.")
+    if args.schema is None:
+        args.schema = f"tpcds_{args.scale_factor}_delta"
     if not args.schema.strip():
         parser.error("--schema must not be empty.")
     if args.port is None:
@@ -76,6 +81,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from lakebench.benchmarks import TPCDS
     from lakebench.engines import E6Data
 
+    if args.queries and "*" in args.queries and len(args.queries) > 1:
+        raise SystemExit("--queries '*' cannot be combined with query names.")
     if args.queries:
         unknown = sorted(set(args.queries) - set(TPCDS.QUERY_REGISTRY) - {"*"})
         if unknown:
@@ -137,7 +144,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 # Keep the historical SF1000 scenario name so existing results stay comparable.
                 scenario_name="e6data-tpcds-1tb-delta"
                 if args.scale_factor == 1000
-                else f"e6data-tpcds-sf{args.scale_factor}",
+                else f"e6data-tpcds-sf{args.scale_factor}-delta",
                 scale_factor=args.scale_factor,
                 query_list=args.queries,
                 save_results=False,
@@ -151,14 +158,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 finally:
                     # Queries finished before an interrupt are still only in the timer.
                     if benchmark.timer.results:
-                        benchmark.post_results()
+                        try:
+                            benchmark.post_results()
+                        except Exception:
+                            # Never mask the original error or lose results already posted.
+                            logger.exception("Could not post pending results for run %s", iteration)
                     report["results"].extend(
                         {**result, "runner_iteration": iteration} for result in benchmark.results[start_index:]
                     )
                 report["completed_iterations"] = iteration
                 write_report()
             report["completed"] = True
-        except Exception as exc:
+        except BaseException as exc:
             report["error"] = f"{type(exc).__name__}: {exc}"
             raise
         finally:
