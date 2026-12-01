@@ -4,6 +4,7 @@ LakeBench engines provide a consistent benchmark interface while preserving each
 
 | Engine | Install | Primary runtime | Documentation | Coverage |
 |---|---|---|---|---|
+| ClickHouse | `lakebench[clickhouse]` | Remote ClickHouse server (HTTP), existing tables | [ClickHouse](clickhouse/README.md) | Unit tests; locally qualified against clickhouse-server 26.8.52.10 in Docker |
 | e6data | `lakebench[e6data]` | Remote e6data cluster, existing tables | [e6data](e6data/README.md) | Unit tests; live validation pending |
 | Generic Spark | `lakebench[spark]` | Local or Spark runtime | [Spark](spark/README.md) | [Report](../../reports/coverage/spark.md) |
 | Fabric Spark | Runtime-provided Spark | Microsoft Fabric | [Fabric Spark](fabric-spark/README.md) | — |

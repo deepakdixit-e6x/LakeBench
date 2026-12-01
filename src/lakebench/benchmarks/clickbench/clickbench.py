@@ -2,6 +2,7 @@ import json
 from typing import List, Literal, Optional, Union
 
 from ...engines.base import BaseEngine
+from ...engines.clickhouse import ClickHouse
 from ...engines.daft import Daft
 from ...engines.databricks_sql_warehouse import DatabricksSQLWarehouse
 from ...engines.duckdb import DuckDB
@@ -72,6 +73,7 @@ class ClickBench(_LoadAndQuery):
         Spark: SparkClickBench,
         DuckDB: DuckDBClickBench,
         E6Data: None,
+        ClickHouse: None,
         Sail: SailClickBench,
         Polars: PolarsClickBench,
         Daft: DaftClickBench,
