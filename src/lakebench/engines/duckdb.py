@@ -1,12 +1,155 @@
 from __future__ import annotations
 
+import logging
 import os
 import posixpath
+import re
+import threading
 from importlib.metadata import version
-from typing import Any, Mapping, Optional
+from typing import Any, Dict, Iterator, Mapping, Optional
 
+from ..execution.cancel import CancelOutcome
+from ..execution.session import ExecutionError, SessionInfo
 from .base import BaseEngine
 from .delta_rs import DeltaRs
+
+logger = logging.getLogger(__name__)
+
+_SETTING_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+#: Settings recorded in every session's provenance even when not changed.
+_REPORTED_SETTINGS = ("threads", "memory_limit", "temp_directory", "max_temp_directory_size", "integer_division")
+
+
+class DuckDBQueryHandle:
+    """
+    Streams one query's Arrow batches. Execution starts in `batches()`, after the runner
+    has attached its cancellation watcher, so `cancel()` (`connection.interrupt()`) can
+    stop it at any point. DuckDB is embedded: there is no native query ID.
+    """
+
+    native_id = None
+
+    def __init__(self, connection, sql: str, kind: str, batch_rows: int):
+        self._connection = connection
+        self._sql = sql
+        self._kind = kind
+        self._batch_rows = batch_rows
+        self._lock = threading.Lock()
+        self._state = "pending"  # pending -> running -> done
+        self._cancel_requested = False
+
+    def _check_cancelled(self):
+        # An interrupt that lands just before DuckDB starts the query is cleared by DuckDB,
+        # so a pending cancel is also enforced here.
+        if self._cancel_requested:
+            raise ExecutionError("Query cancelled.", category="engine")
+
+    def batches(self) -> Iterator[Any]:
+        with self._lock:
+            self._check_cancelled()
+            self._state = "running"
+        try:
+            result = self._connection.execute(self._sql)
+            self._check_cancelled()
+            if self._kind == "query" and result.description is not None:
+                reader = (
+                    result.to_arrow_reader(self._batch_rows)
+                    if hasattr(result, "to_arrow_reader")
+                    else result.fetch_record_batch(self._batch_rows)
+                )
+                for batch in reader:
+                    self._check_cancelled()
+                    yield batch
+        finally:
+            with self._lock:
+                self._state = "done"
+
+    def cancel(self) -> CancelOutcome:
+        with self._lock:
+            if self._state == "done":
+                return CancelOutcome.ALREADY_COMPLETED
+            self._cancel_requested = True
+            if self._state == "running":
+                # Only interrupt while this query owns the connection.
+                self._connection.interrupt()
+        return CancelOutcome.REQUESTED
+
+    def engine_timings(self) -> Dict[str, Optional[int]]:
+        return {}
+
+    def close(self) -> None:
+        return None
+
+
+class DuckDBSession:
+    """
+    Query session on the engine's DuckDB connection (ADR-0002 session contract).
+
+    `settings` are applied with `SET` when the session opens and the previous values are
+    restored on `close()`, so a run does not leave the connection changed.
+    """
+
+    def __init__(self, engine: "DuckDB", settings: Optional[Mapping[str, str]] = None, batch_rows: int = 65536):
+        self.engine = engine
+        self._connection = engine.duckdb
+        self._batch_rows = batch_rows
+        self._previous: Dict[str, str] = {}
+        try:
+            for name, value in (settings or {}).items():
+                if not _SETTING_NAME.match(name):
+                    raise ExecutionError(f"Invalid DuckDB setting name: {name!r}", category="client")
+                previous = self._current(name)
+                literal = str(value).replace("'", "''")
+                self._connection.execute(f"SET {name} = '{literal}'")
+                self._previous[name] = previous  # only settings that were actually changed
+        except BaseException:
+            self._restore()
+            raise
+        effective = {name: self._current(name) for name in _REPORTED_SETTINGS}
+        effective.update({name: self._current(name) for name in self._previous})
+        self.session_info = SessionInfo(
+            engine_id="duckdb",
+            engine_flavor="embedded",
+            sdk_name="duckdb",
+            sdk_version=_version_or_none("duckdb"),
+            engine_version=_version_or_none("duckdb"),
+            compute={"runner_cpu_count": os.cpu_count(), "threads": effective.get("threads")},
+            settings={k: v for k, v in effective.items() if v is not None},
+            native_query_handle="none",
+            cancellation="native",
+        )
+
+    def _current(self, name: str) -> Optional[str]:
+        try:
+            row = self._connection.execute("SELECT current_setting(?)", [name]).fetchone()
+        except Exception:
+            return None
+        return None if row is None or row[0] is None else str(row[0])
+
+    def _restore(self):
+        for name, value in reversed(list(self._previous.items())):
+            try:
+                if value is None:
+                    self._connection.execute(f"RESET {name}")
+                else:
+                    literal = value.replace("'", "''")
+                    self._connection.execute(f"SET {name} = '{literal}'")
+            except Exception:
+                logger.warning("Could not restore DuckDB setting %s", name, exc_info=True)
+        self._previous = {}
+
+    def submit(self, sql: str, *, kind: str = "query", tag: Optional[str] = None, deadline: Optional[float] = None):
+        return DuckDBQueryHandle(self._connection, sql, kind, self._batch_rows)
+
+    def close(self) -> None:
+        self._restore()
+
+
+def _version_or_none(package: str) -> Optional[str]:
+    try:
+        return version(package)
+    except Exception:
+        return None
 
 
 class DuckDB(BaseEngine):
@@ -188,6 +331,10 @@ class DuckDB(BaseEngine):
             mode="overwrite",
             storage_options=self.storage_options,
         )
+
+    def open_session(self, settings: Optional[Mapping[str, str]] = None) -> DuckDBSession:
+        """Opens a query session for `lakebench.execution`; `settings` are restored on close."""
+        return DuckDBSession(self, settings)
 
     def register_table(self, table_name: str):
         """

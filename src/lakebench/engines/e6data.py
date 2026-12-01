@@ -3,7 +3,75 @@ from __future__ import annotations
 from importlib.metadata import version
 from typing import Any, Mapping, Optional
 
+from ..execution.session import ExecutionError, SessionInfo
+from ..execution.threaded import ThreadedExecuteHandle
 from .base import BaseEngine
+
+
+def _classify_error(error: BaseException, native_id: Optional[str]) -> BaseException:
+    """Maps connector (gRPC) errors to execution error categories without importing grpc."""
+    code = getattr(error, "code", None)
+    code_name = None
+    if callable(code):
+        try:
+            code_name = getattr(code(), "name", None)
+        except Exception:
+            code_name = None
+    category = "connection" if code_name in ("UNAVAILABLE", "DEADLINE_EXCEEDED") else "engine"
+    details = getattr(error, "details", None)
+    message = details() if callable(details) else str(error)
+    return ExecutionError(
+        message or type(error).__name__, category=category, code=code_name or type(error).__name__, native_id=native_id
+    )
+
+
+class E6DataSession:
+    """
+    Query session on an e6data cluster (ADR-0002 session contract).
+
+    The connector's `Cursor.execute()` prepares the statement (assigning the query ID)
+    and then blocks until the query finishes. It runs on a helper thread so the query ID
+    is observable right after prepare and `Cursor.cancel(query_id)` can stop a running
+    query. Reading the ID before `execute()` returns relies on the connector's
+    `Cursor._query_id` attribute (connector 2.3.15, the pinned version).
+    """
+
+    def __init__(self, engine: "E6Data", settings: Optional[Mapping[str, str]] = None):
+        if settings:
+            raise ExecutionError("E6Data sessions do not accept session settings yet.", category="unsupported")
+        self.engine = engine
+        self.session_info = SessionInfo(
+            engine_id="e6data",
+            engine_flavor="remote_cluster",
+            sdk_name="e6data-python-connector",
+            sdk_version=engine.extended_engine_metadata.get("connector_version"),
+            engine_version=None if engine.version == "unknown" else engine.version,
+            compute={"total_cores": engine.total_cores, "compute_size": engine.compute_size},
+            settings={"catalog": engine.catalog_name, "schema": engine.schema_name},
+            native_query_handle="on_submit",
+            cancellation="native",
+        )
+
+    def submit(self, sql: str, *, kind: str = "query", tag: Optional[str] = None, deadline: Optional[float] = None):
+        cursor = self.engine.connection.cursor(catalog_name=self.engine.catalog_name, db_name=self.engine.schema_name)
+        try:
+            return ThreadedExecuteHandle(
+                execute=lambda: cursor.execute(sql),
+                read_native_id=lambda: getattr(cursor, "_query_id", None),
+                id_from_result=lambda query_id: query_id,  # execute() returns the query ID
+                deadline=deadline,
+                fetch=cursor.fetchall_buffer,
+                cancel=cursor.cancel,
+                close=cursor.close,
+                classify=_classify_error,
+                thread_name="lakebench-e6data-execute",
+            )
+        except BaseException:
+            cursor.close()
+            raise
+
+    def close(self) -> None:
+        return None
 
 
 class E6Data(BaseEngine):
@@ -140,6 +208,10 @@ class E6Data(BaseEngine):
 
     def load_delimited_to_delta(self, *args, **kwargs):
         raise NotImplementedError("E6Data supports query benchmarks on existing catalog tables. Load data separately.")
+
+    def open_session(self, settings: Optional[Mapping[str, str]] = None) -> E6DataSession:
+        """Opens a query session for `lakebench.execution` (native query ID and cancellation)."""
+        return E6DataSession(self, settings)
 
     def close(self):
         self.connection.close()

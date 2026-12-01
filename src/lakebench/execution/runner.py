@@ -215,8 +215,8 @@ class WorkloadRunner:
                         attempt=attempt,
                         payload=final.to_dict(),
                     )
-                    if final.status != "failed" or self._cancelled():
-                        break  # never retry success, timeouts, cancellation or unknown outcomes
+                    if final.status != "failed" or self._cancelled() or query.render_error is not None:
+                        break  # never retry success, timeouts, cancellation, unknown outcomes or render errors
                 if final.status == "cancelled" or self._cancelled():
                     outcome = "cancelled"
                     not_attempted = _labels(schedule[index + 1 :])
@@ -278,7 +278,10 @@ class WorkloadRunner:
         return schedule
 
     def _attempt(self, query: QuerySpec, phase: str, repetition: int, attempt: int, sequence: int) -> AttemptRecord:
-        self.events.emit("query_started", query_id=query.query_id, phase=phase, repetition=repetition, attempt=attempt)
+        if query.render_error is None:  # an unrenderable query is never started
+            self.events.emit(
+                "query_started", query_id=query.query_id, phase=phase, repetition=repetition, attempt=attempt
+            )
         limit = self.plan.capture_limit
         captured = CapturedResult()
         handle = None
@@ -297,6 +300,8 @@ class WorkloadRunner:
         start_ns = time.perf_counter_ns()
         try:
             try:
+                if query.render_error is not None:
+                    raise ExecutionError(query.render_error, category="unsupported")
                 handle = self.session.submit(query.sql, kind="query", tag=query.query_id, deadline=deadline)
                 native_id = getattr(handle, "native_id", None)
                 watcher.attach(handle)
@@ -340,7 +345,7 @@ class WorkloadRunner:
             watcher.stop()
             raise
         except Exception as exc:
-            native_id = native_id or getattr(exc, "native_id", None)
+            native_id = getattr(handle, "native_id", None) or getattr(exc, "native_id", None) or native_id
             status, error = self._classify(exc, watcher.reason)
         end_ns = time.perf_counter_ns()
         completed_at = _utcnow()
@@ -410,7 +415,7 @@ class WorkloadRunner:
             cancel_outcome=cancel_outcome.value,
             submitted_at=submitted_at,
             completed_at=completed_at,
-            client_duration_ns=end_ns - start_ns - bookkeeping_ns,
+            client_duration_ns=None if query.render_error is not None else end_ns - start_ns - bookkeeping_ns,
             measurement_boundary=MEASUREMENT_BOUNDARY,
             capture_policy=self.plan.capture,
             row_count=row_count,

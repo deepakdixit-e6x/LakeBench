@@ -1,0 +1,32 @@
+"""Declared engine capabilities must match what the session adapters report."""
+
+import sys
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.version_info < (3, 10), reason="lakebench_api requires Python 3.10+")
+
+
+def _session_info(engine_id):
+    from tests.test_native_sessions import FakeDbsqlCursor, FakeE6Cursor, _dbsql_engine, _e6_engine
+
+    if engine_id == "e6data":
+        return _e6_engine(FakeE6Cursor()).open_session().session_info
+    if engine_id == "databricks_sql_warehouse":
+        return _dbsql_engine([FakeDbsqlCursor()]).open_session().session_info
+    duckdb = pytest.importorskip("duckdb")
+    from lakebench.engines.duckdb import DuckDB
+
+    engine = DuckDB.__new__(DuckDB)
+    engine.duckdb = duckdb.connect()
+    return engine.open_session().session_info
+
+
+@pytest.mark.parametrize("engine_id", ["e6data", "databricks_sql_warehouse", "duckdb"])
+def test_declared_capabilities_match_session_info(engine_id):
+    from lakebench_api import describe_engines
+
+    descriptor = next(d for d in describe_engines() if d.engine_id == engine_id)
+    info = _session_info(engine_id)
+    assert descriptor.capabilities.native_query_handle == info.native_query_handle
+    assert descriptor.capabilities.cancellation == info.cancellation
