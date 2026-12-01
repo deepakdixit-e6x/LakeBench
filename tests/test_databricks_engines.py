@@ -466,3 +466,64 @@ def test_sql_warehouse_native_loader_uses_read_files_and_drops_trailing_field():
     assert "s3://bucket/tpch/customer/*.tbl*" in statement
     assert "`_lakebench_trailing_delimiter` STRING" in statement
     assert "SELECT `c_custkey`, `c_name`" in statement
+
+
+class _FakeArrowBatch:
+    def __init__(self, num_rows):
+        self.num_rows = num_rows
+
+
+class _FakeCursor:
+    def __init__(self, batches, description=(("c", "int"),), query_id="01ef-abc"):
+        self._batches = list(batches)
+        self.description = description
+        self.query_id = query_id
+        self.fetch_sizes = []
+        self.closed = False
+
+    def execute(self, query):
+        self.query = query
+
+    def fetchmany_arrow(self, size):
+        self.fetch_sizes.append(size)
+        return _FakeArrowBatch(self._batches.pop(0) if self._batches else 0)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True
+
+
+def _warehouse_with_cursor(cursor):
+    warehouse = DatabricksSQLWarehouse.__new__(DatabricksSQLWarehouse)
+    warehouse.connection = MagicMock()
+    warehouse.connection.cursor.return_value = cursor
+    return warehouse
+
+
+def test_sql_warehouse_query_drains_all_result_batches_inside_the_call():
+    """Result transfer is part of the timed query (LB-EXEC-03), in bounded batches (LB-EXEC-04)."""
+    cursor = _FakeCursor([3, 2])
+    warehouse = _warehouse_with_cursor(cursor)
+
+    telemetry = warehouse.execute_sql_query("SELECT 1")
+
+    assert telemetry == {"query_id": "01ef-abc", "row_count": "5"}
+    assert cursor.fetch_sizes == [DatabricksSQLWarehouse.RESULT_FETCH_BATCH_ROWS] * 3
+    assert cursor.closed
+
+
+def test_sql_warehouse_statement_without_result_set_reports_query_id_only():
+    cursor = _FakeCursor([], description=None)
+    warehouse = _warehouse_with_cursor(cursor)
+
+    assert warehouse.execute_sql_statement("SET use_cached_result = False") == {"query_id": "01ef-abc"}
+    assert cursor.fetch_sizes == []
+
+
+def test_sql_warehouse_omits_query_id_when_connector_has_none():
+    cursor = _FakeCursor([1], query_id=None)
+    warehouse = _warehouse_with_cursor(cursor)
+
+    assert warehouse.execute_sql_query("SELECT 1") == {"row_count": "1"}

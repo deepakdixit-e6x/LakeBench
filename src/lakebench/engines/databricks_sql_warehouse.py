@@ -445,13 +445,37 @@ class DatabricksSQLWarehouse(BaseEngine):
         with self.connection.cursor() as cursor:
             cursor.execute(query)
             if not return_data:
-                return None
+                return self._drain_results(cursor)
 
             import pandas as pd
 
             rows = cursor.fetchall()
             columns = [column[0] for column in cursor.description]
             return pd.DataFrame(rows, columns=columns)
+
+    #: Rows fetched per Arrow batch when draining results without returning them.
+    RESULT_FETCH_BATCH_ROWS = 100_000
+
+    def _drain_results(self, cursor) -> dict:
+        """
+        Fetches and discards every result batch so result transfer is part of the timed
+        query, holding at most one batch in memory. Returns string-valued telemetry with
+        the statement's query ID (when the connector exposes it) and the row count.
+        """
+        telemetry = {}
+        query_id = getattr(cursor, "query_id", None)
+        if query_id:
+            telemetry["query_id"] = str(query_id)
+        if cursor.description is None:
+            return telemetry
+        row_count = 0
+        while True:
+            batch = cursor.fetchmany_arrow(self.RESULT_FETCH_BATCH_ROWS)
+            if batch.num_rows == 0:
+                break
+            row_count += batch.num_rows
+        telemetry["row_count"] = str(row_count)
+        return telemetry
 
     def execute_sql_statement(self, statement: str, context_decorator: Optional[str] = None):
         return self.execute_sql_query(statement)
