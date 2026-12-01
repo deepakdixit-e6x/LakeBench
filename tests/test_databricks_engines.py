@@ -514,12 +514,22 @@ def test_sql_warehouse_query_drains_all_result_batches_inside_the_call():
     assert cursor.closed
 
 
-def test_sql_warehouse_statement_without_result_set_reports_query_id_only():
+def test_sql_warehouse_query_without_result_set_reports_query_id_only():
     cursor = _FakeCursor([], description=None)
     warehouse = _warehouse_with_cursor(cursor)
 
-    assert warehouse.execute_sql_statement("SET use_cached_result = False") == {"query_id": "01ef-abc"}
+    assert warehouse.execute_sql_query("CREATE TABLE t (c INT)") == {"query_id": "01ef-abc"}
     assert cursor.fetch_sizes == []
+
+
+def test_sql_warehouse_statement_reports_query_id_without_row_count():
+    """DML status rows are not data rows, so statements never report a row_count."""
+    cursor = _FakeCursor([1])
+    warehouse = _warehouse_with_cursor(cursor)
+
+    assert warehouse.execute_sql_statement("INSERT INTO t SELECT 1") == {"query_id": "01ef-abc"}
+    assert cursor.fetch_sizes == []
+    assert cursor.closed
 
 
 def test_sql_warehouse_omits_query_id_when_connector_has_none():
