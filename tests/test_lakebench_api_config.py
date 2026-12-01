@@ -195,6 +195,13 @@ def test_secret_annotations():
         "datafusion": ("storage_options",),
         "duckdb": ("storage_options",),
         "e6data": ("auth.token", "connection_options"),
+        "snowflake": (
+            "auth.password",
+            "auth.private_key",
+            "auth.private_key_passphrase",
+            "auth.token",
+            "connection_options",
+        ),
         "starburst_galaxy": ("auth.password", "connection_options"),
         "trino": ("auth.access_token", "auth.password", "connection_options"),
     }
@@ -336,7 +343,16 @@ def _full_config(spec):
 
 @pytest.mark.parametrize(
     "engine_id",
-    ["e6data", "duckdb", "databricks_sql_warehouse", "datafusion", "clickhouse", "trino", "starburst_galaxy"],
+    [
+        "e6data",
+        "duckdb",
+        "databricks_sql_warehouse",
+        "datafusion",
+        "clickhouse",
+        "snowflake",
+        "trino",
+        "starburst_galaxy",
+    ],
 )
 def test_builtin_spec_matches_engine_class(engine_id):
     spec = api.registry.get_engine_spec(engine_id)
@@ -447,6 +463,7 @@ def test_failed_builtin_load_is_retried(monkeypatch):
         "datafusion",
         "duckdb",
         "e6data",
+        "snowflake",
         "starburst_galaxy",
         "trino",
     ]

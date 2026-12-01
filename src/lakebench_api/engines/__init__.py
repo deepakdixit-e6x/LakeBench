@@ -9,6 +9,7 @@ BUILTIN_SPEC_MODULES = (
     "lakebench_api.engines.datafusion",
     "lakebench_api.engines.duckdb",
     "lakebench_api.engines.e6data",
+    "lakebench_api.engines.snowflake",
     "lakebench_api.engines.starburst_galaxy",
     "lakebench_api.engines.trino",
 )

@@ -12,6 +12,7 @@ api = pytest.importorskip("lakebench_api", reason="lakebench_api requires Python
 SDK_MODULES = (
     "clickhouse_connect",
     "e6data_python_connector",
+    "snowflake",
     "databricks",
     "datafusion",
     "duckdb",
@@ -87,6 +88,7 @@ def test_discovery_without_optional_sdks():
         "datafusion": False,
         "duckdb": False,
         "e6data": False,
+        "snowflake": False,
         "starburst_galaxy": False,
         "trino": False,
     }
@@ -104,6 +106,7 @@ def test_discovery_does_not_import_installed_sdks():
         "datafusion",
         "duckdb",
         "e6data",
+        "snowflake",
         "starburst_galaxy",
         "trino",
     ]
@@ -138,6 +141,7 @@ def test_engine_descriptors_are_sorted_and_versioned():
         "datafusion",
         "duckdb",
         "e6data",
+        "snowflake",
         "starburst_galaxy",
         "trino",
     ]
@@ -159,3 +163,6 @@ def test_engine_descriptors_are_sorted_and_versioned():
     datafusion = descriptors[2]
     assert (datafusion.mode, datafusion.sql_rendering_profile) == ("embedded", "postgres")
     assert (datafusion.capabilities.streaming, datafusion.capabilities.cancellation) == ("batches", "cooperative")
+    snowflake = descriptors[5]
+    assert (snowflake.mode, snowflake.flavor, snowflake.sql_rendering_profile) == ("remote", "warehouse", "snowflake")
+    assert snowflake.capabilities.supports_load is False and snowflake.capabilities.table_formats == ()

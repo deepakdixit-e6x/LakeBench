@@ -15,7 +15,7 @@ submitted values, so a secret cannot leak through an exception.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping, Sequence
 
 JSON_SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 AUTH_FIELD = "auth"
@@ -56,10 +56,18 @@ class ConfigField:
     minimum: float | None = None
     #: Exclusive lower bound ("exclusiveMinimum"), e.g. for timeouts that must be > 0.
     exclusive_minimum: float | None = None
+    #: Exclusive upper bound ("exclusiveMaximum"), e.g. for fractions that must be < 1.
+    exclusive_maximum: float | None = None
     min_length: int | None = None
+    max_length: int | None = None
     pattern: str | None = None
     #: For "object" fields: keys the object must not contain.
     forbidden_keys: tuple[str, ...] = ()
+    #: For "object" fields: match `forbidden_keys` regardless of letter case (for
+    #: case-insensitive names such as Snowflake session parameters).
+    forbidden_keys_ignore_case: bool = False
+    #: For "object" fields: JSON types every value must have, e.g. ("string", "number").
+    value_types: tuple[str, ...] = ()
 
     def __post_init__(self):
         if self.name in (AUTH_FIELD, AUTH_METHOD_FIELD):
@@ -79,16 +87,32 @@ class ConfigField:
             schema["minimum"] = self.minimum
         if self.exclusive_minimum is not None:
             schema["exclusiveMinimum"] = self.exclusive_minimum
+        if self.exclusive_maximum is not None:
+            schema["exclusiveMaximum"] = self.exclusive_maximum
         if self.min_length is not None:
             schema["minLength"] = self.min_length
+        if self.max_length is not None:
+            schema["maxLength"] = self.max_length
         if self.pattern is not None:
             schema["pattern"] = self.pattern
-        if self.forbidden_keys:
+        if self.forbidden_keys and self.forbidden_keys_ignore_case:
+            # Portable (ECMA-262) patterns have no case-insensitive flag: spell each letter as [xX].
+            alternatives = "|".join(_case_insensitive(key) for key in sorted(set(self.forbidden_keys)))
+            schema["propertyNames"] = {"not": {"pattern": f"^(?:{alternatives})$"}}
+        elif self.forbidden_keys:
             schema["propertyNames"] = {"not": {"enum": list(self.forbidden_keys)}}
+        if self.value_types:
+            schema["additionalProperties"] = {"type": list(self.value_types)}
         if self.secret:
             schema["writeOnly"] = True
             schema["x-lakebench-secret"] = True
         return schema
+
+
+def _case_insensitive(key: str) -> str:
+    import re
+
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else re.escape(c) for c in key)
 
 
 @dataclass(frozen=True)
@@ -119,6 +143,10 @@ class ConfigSchema:
     auth: tuple[AuthAlternative, ...] = ()
     #: Groups of top-level fields of which at most one may be supplied.
     mutually_exclusive: tuple[tuple[str, ...], ...] = ()
+    #: Constraints between fields that JSON Schema cannot express. Each callable receives
+    #: the configuration with defaults applied (only after it passed the schema) and
+    #: returns value-free issues. They are not part of the published JSON Schema.
+    cross_field_checks: tuple[Callable[[Mapping[str, Any]], Sequence[ConfigIssue]], ...] = ()
 
     def __post_init__(self):
         names = [f.name for f in self.fields]
@@ -184,6 +212,10 @@ class ConfigSchema:
         issues: list[ConfigIssue] = []
         for error in validator.iter_errors(_plain(config)):
             issues.extend(_describe_error(error))
+        if not issues:
+            resolved = self.apply_defaults(config)
+            for check in self.cross_field_checks:
+                issues.extend(check(resolved))
         if issues:
             raise ConfigError(engine_id, tuple(sorted(set(issues), key=lambda i: (i.path, i.message))))
 
@@ -242,6 +274,10 @@ def _describe_error(error) -> list[ConfigIssue]:
         "const": lambda: f"must be {expected!r}",
         "minimum": lambda: f"must be >= {expected}",
         "minLength": lambda: f"must have length >= {expected}",
+        "maxLength": lambda: f"must have length <= {expected}",
+        "maximum": lambda: f"must be <= {expected}",
+        "exclusiveMaximum": lambda: f"must be < {expected}",
+        "exclusiveMinimum": lambda: f"must be > {expected}",
         "pattern": lambda: f"must match pattern {expected!r}",
     }
     message = messages.get(keyword, lambda: f"fails '{keyword}' constraint")()

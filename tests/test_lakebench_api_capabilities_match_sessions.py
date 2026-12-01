@@ -27,6 +27,12 @@ def _session_info(engine_id):
         from tests.test_clickhouse_engine import FakeClient, _engine
 
         return _engine(FakeClient()).open_session().session_info
+    if engine_id == "snowflake":
+        from tests.test_snowflake_engine import _engine
+
+        session = _engine().open_session()
+        session.close()
+        return session.session_info
     if engine_id == "datafusion":
         pytest.importorskip("datafusion")
         import tempfile
@@ -47,7 +53,16 @@ def _session_info(engine_id):
 
 @pytest.mark.parametrize(
     "engine_id",
-    ["e6data", "databricks_sql_warehouse", "duckdb", "datafusion", "clickhouse", "trino", "starburst_galaxy"],
+    [
+        "e6data",
+        "databricks_sql_warehouse",
+        "duckdb",
+        "datafusion",
+        "clickhouse",
+        "snowflake",
+        "trino",
+        "starburst_galaxy",
+    ],
 )
 def test_declared_capabilities_match_session_info(engine_id):
     from lakebench_api import describe_engines

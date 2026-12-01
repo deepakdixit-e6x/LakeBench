@@ -11,6 +11,7 @@ from ...engines.e6data import E6Data
 from ...engines.fabric_data_warehouse import FabricDataWarehouse
 from ...engines.polars import Polars
 from ...engines.sail import Sail
+from ...engines.snowflake import Snowflake
 from ...engines.spark import Spark
 from ...engines.trino import StarburstGalaxy, Trino
 from .._load_and_query import _LoadAndQuery
@@ -76,6 +77,7 @@ class ClickBench(_LoadAndQuery):
         DuckDB: DuckDBClickBench,
         E6Data: None,
         ClickHouse: None,
+        Snowflake: None,
         Sail: SailClickBench,
         Polars: PolarsClickBench,
         Daft: DaftClickBench,
