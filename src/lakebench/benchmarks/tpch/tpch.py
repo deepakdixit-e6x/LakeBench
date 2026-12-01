@@ -9,6 +9,7 @@ from ...engines.fabric_data_warehouse import FabricDataWarehouse
 from ...engines.polars import Polars
 from ...engines.sail import Sail
 from ...engines.spark import Spark
+from ...engines.trino import StarburstGalaxy, Trino
 from .._load_and_query import _LoadAndQuery
 from .._load_and_query._query_normalizers import TPC_ANSI_READ_DIALECT
 from ._query_normalizers import (
@@ -79,6 +80,8 @@ class TPCH(_LoadAndQuery):
         Sail: None,
         DatabricksSQLWarehouse: None,
         DataFusion: None,
+        StarburstGalaxy: None,
+        Trino: None,
         FabricDataWarehouse: None,
     }
     BENCHMARK_NAME = "TPCH"

@@ -11,6 +11,7 @@ from ...engines.fabric_data_warehouse import FabricDataWarehouse
 from ...engines.polars import Polars
 from ...engines.sail import Sail
 from ...engines.spark import Spark
+from ...engines.trino import StarburstGalaxy, Trino
 from .._load_and_query import _LoadAndQuery
 from ._query_normalizers import (
     ENGINE_QUERY_NORMALIZERS as CLICKBENCH_ENGINE_QUERY_NORMALIZERS,
@@ -78,6 +79,8 @@ class ClickBench(_LoadAndQuery):
         Daft: DaftClickBench,
         DatabricksSQLWarehouse: DatabricksSQLWarehouseClickBench,
         DataFusion: None,
+        StarburstGalaxy: None,
+        Trino: None,
         FabricDataWarehouse: FabricDataWarehouseClickBench,
     }
     BENCHMARK_NAME = "ClickBench"

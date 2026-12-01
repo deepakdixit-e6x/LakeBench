@@ -47,6 +47,15 @@ uv sync --group dev --extra sail --extra tpch_datagen --extra tpcds_datagen
 uv run pytest tests/integration/test_sail.py -v -s
 ```
 
+### Trino (live coordinator in Docker)
+> Skipped unless `LAKEBENCH_TRINO_URL` is set. Uses only the container's built-in `tpch` and `memory` catalogs; see [docs/engines/trino](../../docs/engines/trino/README.md).
+```bash
+docker run -d --name lakebench-trino -p 18080:8080 trinodb/trino:483
+uv sync --group dev --extra trino --extra duckdb
+LAKEBENCH_TRINO_URL=http://localhost:18080 uv run pytest tests/integration/test_trino_live.py -v -s
+docker rm -f lakebench-trino
+```
+
 ---
 
 ## Running a single benchmark for an engine
