@@ -1,0 +1,247 @@
+"""Session adapters for e6data, DuckDB and Databricks SQL warehouse (tasks 4.3-4.5, T-02/T-03).
+
+e6data and Databricks use fake cursors that mimic each connector's blocking/threading
+behaviour; these are contract tests, not live qualification. DuckDB runs for real when
+installed.
+"""
+
+import threading
+import time
+from unittest.mock import MagicMock
+
+import pytest
+
+from lakebench.engines.databricks_sql_warehouse import DatabricksSQLWarehouse, DatabricksSQLWarehouseSession
+from lakebench.engines.e6data import E6Data, E6DataSession
+from lakebench.execution import (
+    CancellationToken,
+    ExecutionError,
+    RunPlan,
+    SessionCapable,
+    WorkloadRunner,
+    custom_sql_workload,
+    open_session,
+)
+from tests.conftest import _uninitialized_engine
+
+
+def _run(session, *queries, plan=None, **kwargs):
+    wl = custom_sql_workload([{"id": f"q{i}", "sql": sql} for i, sql in enumerate(queries, 1)])
+    return WorkloadRunner(session, wl, plan or RunPlan(), lakebench_version="test", **kwargs).run()
+
+
+# --- e6data ---------------------------------------------------------------------------------
+
+
+class FakeE6Cursor:
+    """Like e6data_grpc.Cursor: execute() sets _query_id after prepare, then blocks until done."""
+
+    def __init__(self, exec_seconds=0.05, batches=((1, 2), (3,)), prepare_error=None, execute_error=None):
+        self._query_id = None
+        self.exec_seconds = exec_seconds
+        self.batches = batches
+        self.prepare_error = prepare_error
+        self.execute_error = execute_error
+        self.cancelled = threading.Event()
+        self.cancel_ids = []
+        self.closed = False
+
+    def execute(self, sql):
+        if self.prepare_error:
+            raise self.prepare_error
+        self._query_id = "e6-query-1"
+        if self.cancelled.wait(self.exec_seconds):
+            raise RuntimeError("Query cancelled")
+        if self.execute_error:
+            raise self.execute_error
+        return self._query_id
+
+    def fetchall_buffer(self):
+        for batch in self.batches:
+            yield [(v,) for v in batch]
+
+    def cancel(self, query_id):
+        self.cancel_ids.append(query_id)
+        self.cancelled.set()
+
+    def close(self):
+        self.closed = True
+
+
+def _e6_engine(cursor):
+    engine = _uninitialized_engine(E6Data)
+    engine.catalog_name = "cat"
+    engine.schema_name = "sch"
+    engine.total_cores = None
+    engine.compute_size = None
+    engine.extended_engine_metadata = {"connector_version": "2.3.15"}
+    engine.connection = MagicMock()
+    engine.connection.cursor.return_value = cursor
+    return engine
+
+
+def test_e6data_session_exposes_query_id_before_execution_finishes():
+    cursor = FakeE6Cursor(exec_seconds=0.3)
+    engine = _e6_engine(cursor)
+    session = engine.open_session()
+    assert isinstance(engine, SessionCapable)
+    assert session.session_info.native_query_handle == "on_submit"
+    assert session.session_info.settings == {"catalog": "cat", "schema": "sch"}
+
+    started = time.monotonic()
+    handle = session.submit("SELECT 1")
+    assert handle.native_id == "e6-query-1"
+    assert time.monotonic() - started < 0.2  # did not wait for execute()
+    assert [len(b) for b in handle.batches()] == [2, 1]
+    handle.close()
+    assert cursor.closed
+    engine.connection.cursor.assert_called_with(catalog_name="cat", db_name="sch")
+
+
+def test_e6data_runs_through_the_runner_with_native_id_and_rows():
+    events = []
+    result = _run(_e6_engine(FakeE6Cursor()).open_session(), "SELECT 1", observer=events.append)
+    (attempt,) = result.attempts
+    assert (attempt.status, attempt.native_id, attempt.row_count) == ("succeeded", "e6-query-1", 3)
+    assert attempt.engine_id == "e6data" and attempt.sdk_version == "2.3.15"
+    assert "native_handle" in [e.type for e in events]
+
+
+def test_e6data_deadline_cancels_the_running_query_by_id():
+    cursor = FakeE6Cursor(exec_seconds=5)
+    result = _run(_e6_engine(cursor).open_session(), "SELECT 1", plan=RunPlan(query_timeout_s=0.1))
+    (attempt,) = result.attempts
+    assert attempt.status == "timed_out"
+    assert attempt.cancel_outcome == "requested"
+    assert attempt.native_id == "e6-query-1"
+    assert cursor.cancel_ids == ["e6-query-1"]
+    assert attempt.client_duration_ns < 2_000_000_000
+    assert cursor.closed
+
+
+def test_e6data_caller_cancellation_during_execute():
+    cursor = FakeE6Cursor(exec_seconds=5)
+    token = CancellationToken()
+    threading.Timer(0.1, token.cancel).start()
+    result = _run(_e6_engine(cursor).open_session(), "SELECT 1", "SELECT 2", cancellation=token)
+    assert [a.status for a in result.attempts] == ["cancelled"]
+    assert result.outcome == "cancelled"
+
+
+def test_e6data_prepare_error_is_a_failed_submit_and_closes_the_cursor():
+    cursor = FakeE6Cursor(prepare_error=RuntimeError("Syntax error at line 1"))
+    result = _run(_e6_engine(cursor).open_session(), "SELEC 1")
+    (attempt,) = result.attempts
+    assert attempt.status == "failed"
+    assert attempt.native_id is None
+    assert "Syntax error" in attempt.error.detail
+    assert cursor.closed
+
+
+def test_e6data_grpc_unavailable_is_an_unknown_outcome():
+    class Unavailable(Exception):
+        def code(self):
+            return type("Code", (), {"name": "UNAVAILABLE"})()
+
+        def details(self):
+            return "connection reset"
+
+    cursor = FakeE6Cursor(execute_error=Unavailable())
+    result = _run(_e6_engine(cursor).open_session(), "SELECT 1", plan=RunPlan(max_attempts=3))
+    assert [(a.status, a.native_id) for a in result.attempts] == [("unknown", "e6-query-1")]
+    assert result.attempts[0].error.category == "connection"
+
+
+def test_e6data_session_rejects_settings():
+    with pytest.raises(ExecutionError):
+        _e6_engine(FakeE6Cursor()).open_session({"x": "1"})
+
+
+# --- Databricks SQL warehouse ---------------------------------------------------------------
+
+
+class FakeArrowTable:
+    def __init__(self, n):
+        self.num_rows = n
+
+    def __len__(self):
+        return self.num_rows
+
+
+class FakeDbsqlCursor:
+    """Like databricks.sql Cursor: query_id is published before execute() blocks."""
+
+    def __init__(self, exec_seconds=0.05, tables=(2, 1), description=(("c", "int"),)):
+        self.query_id = None
+        self.exec_seconds = exec_seconds
+        self.tables = list(tables)
+        self.description = description
+        self.cancelled = threading.Event()
+        self.closed = False
+
+    def execute(self, sql):
+        self.query_id = "01f0-dbsql"
+        if self.cancelled.wait(self.exec_seconds):
+            raise RuntimeError("Operation canceled")
+
+    def fetchmany_arrow(self, size):
+        return FakeArrowTable(self.tables.pop(0) if self.tables else 0)
+
+    def cancel(self):
+        self.cancelled.set()
+
+    def close(self):
+        self.closed = True
+
+
+def _dbsql_engine(cursors):
+    engine = DatabricksSQLWarehouse.__new__(DatabricksSQLWarehouse)
+    engine.catalog_name = "main"
+    engine.schema_name = "tpch"
+    engine.version = "2025.40"
+    engine.warehouse_id = "wh1"
+    engine.warehouse_size = "Small"
+    engine.warehouse_type = "PRO"
+    engine.serverless = True
+    engine.connection = MagicMock()
+    engine.connection.cursor.side_effect = list(cursors)
+    engine.statements = []
+    engine.execute_sql_statement = lambda statement, context_decorator=None: engine.statements.append(statement)
+    return engine
+
+
+def test_dbsql_session_streams_arrow_and_reports_statement_id():
+    cursor = FakeDbsqlCursor()
+    session = _dbsql_engine([cursor]).open_session()
+    info = session.session_info
+    assert info.native_query_handle == "on_submit"
+    assert info.compute["warehouse_size"] == "Small"
+    result = _run(session, "SELECT 1")
+    (attempt,) = result.attempts
+    assert (attempt.status, attempt.native_id, attempt.row_count) == ("succeeded", "01f0-dbsql", 3)
+    assert cursor.closed
+
+
+def test_dbsql_deadline_cancels_running_statement():
+    cursor = FakeDbsqlCursor(exec_seconds=5)
+    result = _run(_dbsql_engine([cursor]).open_session(), "SELECT 1", plan=RunPlan(query_timeout_s=0.1))
+    (attempt,) = result.attempts
+    assert (attempt.status, attempt.cancel_outcome, attempt.native_id) == ("timed_out", "requested", "01f0-dbsql")
+
+
+def test_dbsql_session_settings_are_set_and_reset():
+    engine = _dbsql_engine([])
+    session = engine.open_session({"use_cached_result": "false", "ansi_mode": "true"})
+    assert session.session_info.settings["use_cached_result"] == "false"
+    session.close()
+    assert engine.statements == [
+        "SET use_cached_result = 'false'",
+        "SET ansi_mode = 'true'",
+        "RESET ansi_mode",
+        "RESET use_cached_result",
+    ]
+
+
+def test_dbsql_session_rejects_injected_setting_names():
+    with pytest.raises(ExecutionError):
+        _dbsql_engine([]).open_session({"x; DROP TABLE t": "1"})

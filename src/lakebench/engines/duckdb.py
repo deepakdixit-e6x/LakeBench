@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import posixpath
 import re
@@ -10,6 +11,8 @@ from ..execution.cancel import CancelOutcome
 from ..execution.session import ExecutionError, SessionInfo
 from .base import BaseEngine
 from .delta_rs import DeltaRs
+
+logger = logging.getLogger(__name__)
 
 _SETTING_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
 #: Settings recorded in every session's provenance even when not changed.
@@ -78,9 +81,10 @@ class DuckDBSession:
             for name, value in (settings or {}).items():
                 if not _SETTING_NAME.match(name):
                     raise ExecutionError(f"Invalid DuckDB setting name: {name!r}", category="client")
-                self._previous[name] = self._current(name)
+                previous = self._current(name)
                 literal = str(value).replace("'", "''")
                 self._connection.execute(f"SET {name} = '{literal}'")
+                self._previous[name] = previous  # only settings that were actually changed
         except BaseException:
             self._restore()
             raise
@@ -107,11 +111,14 @@ class DuckDBSession:
 
     def _restore(self):
         for name, value in reversed(list(self._previous.items())):
-            if value is None:
-                self._connection.execute(f"RESET {name}")
-            else:
-                literal = value.replace("'", "''")
-                self._connection.execute(f"SET {name} = '{literal}'")
+            try:
+                if value is None:
+                    self._connection.execute(f"RESET {name}")
+                else:
+                    literal = value.replace("'", "''")
+                    self._connection.execute(f"SET {name} = '{literal}'")
+            except Exception:
+                logger.warning("Could not restore DuckDB setting %s", name, exc_info=True)
         self._previous = {}
 
     def submit(self, sql: str, *, kind: str = "query", tag: Optional[str] = None, deadline: Optional[float] = None):

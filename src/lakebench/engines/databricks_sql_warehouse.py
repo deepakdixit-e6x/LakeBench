@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import logging
 import posixpath
+import re
 import warnings
 from datetime import datetime
 from decimal import Decimal
-import re
-from typing import Dict, Mapping, Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 from ..execution.session import ExecutionError, SessionInfo
 from ..execution.threaded import ThreadedExecuteHandle

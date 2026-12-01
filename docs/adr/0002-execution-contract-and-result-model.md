@@ -281,3 +281,13 @@ row only after validation status is known (LB-VAL-05). Validation methods themse
 - **Legacy adapter** cancellation is `unsupported` (its query has finished inside `submit`).
 - **Engine timings** are read before `handle.close()`; that read is excluded from
   `client_duration_ns`.
+- **Native sessions (tasks 4.3-4.5)**: e6data and Databricks SQL warehouse run their blocking
+  `Cursor.execute()` on a helper thread (`ThreadedExecuteHandle`) so the query ID is observable
+  as soon as the SDK assigns it and the watcher can cancel mid-execution. e6data reads the
+  connector's private `Cursor._query_id` (pinned connector 2.3.15); Databricks reads the public
+  `Cursor.query_id`, documented as set before `execute()` blocks, and `Cursor.cancel()` is
+  documented as thread-safe. Cancellation is reported as `requested` (neither SDK confirms).
+  DuckDB starts execution in `batches()` (after the watcher is attached) and cancels with
+  `connection.interrupt()`; it has no native query ID. Session settings: DuckDB `SET`s and
+  restores previous values on close; Databricks `SET`s and `RESET`s; e6data accepts none yet.
+  None of this is live-qualified.
