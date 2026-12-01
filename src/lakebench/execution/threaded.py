@@ -30,7 +30,9 @@ class ThreadedExecuteHandle:
     - `read_native_id()`: current ID or None; must be safe to call from another thread.
     - `fetch()`: iterator of result batches, called after `execute()` returns.
     - `cancel(native_id)`: requests server-side cancellation; safe from another thread.
-      With `cancel_needs_id=False` it is called even when no ID is known.
+      With `cancel_needs_id=False` it is called even when no ID is known. It may return
+      a `CancelOutcome` when the SDK reports what happened (e.g. termination confirmed);
+      any other return value is reported as `REQUESTED`.
     - `id_from_result(value)`: optional; extracts the ID from `execute()`'s return value.
     - `close()`: releases the cursor/handle.
     - `classify(error, native_id)`: optional mapping of SDK errors to `ExecutionError`.
@@ -128,8 +130,8 @@ class ThreadedExecuteHandle:
         if not native_id and self._cancel_needs_id:
             return CancelOutcome.UNKNOWN
         self._cancel_sent = True
-        self._cancel(native_id)
-        return CancelOutcome.REQUESTED
+        outcome = self._cancel(native_id)
+        return outcome if isinstance(outcome, CancelOutcome) else CancelOutcome.REQUESTED
 
     def engine_timings(self) -> Dict[str, Optional[int]]:
         return {}

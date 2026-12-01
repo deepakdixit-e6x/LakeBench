@@ -1,5 +1,6 @@
 import logging
 
+from ...engines.clickhouse import ClickHouse
 from ...engines.daft import Daft
 from ...engines.databricks_sql_warehouse import DatabricksSQLWarehouse
 from ...engines.datafusion import DataFusion
@@ -79,6 +80,7 @@ class TPCDS(_LoadAndQuery):
         Spark: None,
         DuckDB: None,
         E6Data: None,
+        ClickHouse: None,
         Daft: None,
         Polars: None,
         Sail: None,

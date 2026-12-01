@@ -1,4 +1,5 @@
 from .base import BaseEngine, MissingDependenciesError
+from .clickhouse import ClickHouse
 from .daft import Daft
 from .databricks_spark import DatabricksSpark
 from .databricks_sql_warehouse import DatabricksSQLWarehouse
