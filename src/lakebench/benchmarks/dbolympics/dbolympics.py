@@ -40,6 +40,7 @@ class DBOlympics(BaseBenchmark):
         result_table_uri=None,
         save_results: bool = False,
         run_id=None,
+        dataset_manifest_id=None,
     ):
         if not any(isinstance(engine, kind) for kind in self.BENCHMARK_IMPL_REGISTRY):
             raise ValueError(f"DBOlympics is not registered for {type(engine).__name__}.")
@@ -49,6 +50,8 @@ class DBOlympics(BaseBenchmark):
             raise ValueError("Pinned validation references are available only for SF1, SF10, SF100 and SF1000.")
         self.scale_factor = scale_factor
         self.validate = validate
+        #: `lakebench.dataset.DatasetManifest.manifest_id` of the queried data, recorded on attempts.
+        self.dataset_manifest_id = dataset_manifest_id
         self.query_list = list(self.QUERY_REGISTRY if query_list is None or query_list == ["*"] else query_list)
         if not self.query_list or set(self.query_list) - set(self.QUERY_REGISTRY):
             raise ValueError("query_list must contain dbOlympics query names q001 through q409.")
@@ -274,6 +277,7 @@ class DBOlympics(BaseBenchmark):
             benchmark_version=self.VERSION,
             scale_factor=self.scale_factor,
             snapshot="through-2025-Q4",
+            dataset_manifest_id=self.dataset_manifest_id,
             metadata={k: str(v) for k, v in self._run_metadata.items()},
         )
         engine_metadata = self.engine.extended_engine_metadata

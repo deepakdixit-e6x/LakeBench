@@ -217,8 +217,19 @@ class _LoadAndQuery(BaseBenchmark):
         analyze: Union[bool, Literal["none", "full", "selective"]] = "none",
         input_format: str = "parquet",
         input_folder_uri: Optional[str] = None,
+        query_scale_mode: Optional[str] = None,
+        dataset_manifest_id: Optional[str] = None,
     ):
         input_parquet_folder_uri = resolve_input_folder_uri(input_parquet_folder_uri, input_folder_uri)
+        #: `lakebench.dataset.ScaleResolution` when ``query_scale_mode`` ("strict" or
+        #: "allow_fallback") is given; ``None`` keeps the legacy silent fallback with a warning.
+        self.query_scale_resolution = None
+        if query_scale_mode is not None:
+            from ...dataset.scale import resolve_query_scale
+
+            # Raises ScaleMismatchError in strict mode before anything is configured.
+            self.query_scale_resolution = resolve_query_scale(type(self), scale_factor, query_scale_mode)
+        self.dataset_manifest_id = dataset_manifest_id
         if ddl_variant is not None and ddl_override is not None:
             raise ValueError("'ddl_variant' and 'ddl_override' are mutually exclusive. Provide one or neither.")
         if input_format not in self.INPUT_FORMATS:
@@ -676,6 +687,8 @@ class _LoadAndQuery(BaseBenchmark):
             benchmark_id=self.__class__.__name__.lower(),
             benchmark_version=self.VERSION or None,
             scale_factor=self.scale_factor,
+            dataset_manifest_id=self.dataset_manifest_id,
+            metadata=self.query_scale_resolution.to_metadata() if self.query_scale_resolution else {},
         )
         session = open_session(self.engine, session_settings)
         try:

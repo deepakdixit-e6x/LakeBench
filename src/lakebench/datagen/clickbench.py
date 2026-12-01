@@ -39,6 +39,29 @@ class ClickBenchDataGenerator:
         else:
             self.__download_parquet(None)
 
+    def dataset_manifest(self, include_row_counts: bool = True):
+        """
+        Describes the downloaded ``hits`` table as a `lakebench.dataset.DatasetManifest` (read-only).
+
+        The target folder is the ``hits`` table folder; the manifest location is its parent.
+        ClickBench is one fixed dataset, so the generation scale is ``None``.
+        """
+        import dataclasses
+        import os
+
+        from ..dataset.manifest import GeneratorInfo, build_manifest, table_entry
+
+        source_folder = "athena_partitioned" if self.partitioned_files else "athena"
+        generator = GeneratorInfo(
+            name="clickbench-download",
+            source=f"https://datasets.clickhouse.com/hits_compatible/{source_folder}/",
+            identity_parameters={"source_folder": source_folder},
+        )
+        target = os.fspath(self.target_mount_folder_path)
+        manifest = build_manifest("clickbench", None, generation_scale=None, format="parquet", generator=generator)
+        hits = table_entry("clickbench", "hits", target, "parquet", include_row_counts)
+        return dataclasses.replace(manifest, tables=(hits,), location=os.path.dirname(target.rstrip("/\\")))
+
     def __download_parquet(self, file_index: Optional[int] = None):
         file_name = f"hits_{file_index}.parquet" if file_index is not None else "hits.parquet"
         source_folder = "athena_partitioned" if file_index is not None else "athena"

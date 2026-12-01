@@ -157,6 +157,7 @@ class ClickBench(_LoadAndQuery):
         optimize: bool = False,
         analyze: Union[bool, Literal["none", "full", "selective"]] = "none",
         input_folder_uri: Optional[str] = None,
+        dataset_manifest_id: Optional[str] = None,
     ):
         super().__init__(
             engine=engine,
@@ -172,6 +173,7 @@ class ClickBench(_LoadAndQuery):
             ddl_override_dialect=ddl_override_dialect,
             optimize=optimize,
             analyze=analyze,
+            dataset_manifest_id=dataset_manifest_id,
         )
 
     def _configure_query_resources(self) -> None:

@@ -1,0 +1,741 @@
+"""Reusable dataset checks with explicit evidence levels (LB-DATA-03/06/07).
+
+Levels are different kinds of evidence and are never merged:
+
+- ``completeness``: every required table (and for dbOlympics every period, exactly
+  once) is present;
+- ``schema``: tables have the canonical columns with compatible types;
+- ``row_count``: row counts equal the counts the benchmark defines for the stated
+  scale (tables without a defined count are ``not_applicable``);
+- ``content``: result/content verification. Not produced here; it belongs to query
+  validation (task 6.2) and is listed so manifests can carry it.
+
+Each check reports a status per table (partial results, LB-DATA-06) and an overall
+status: ``failed`` if any table failed, else ``error`` if any table could not be
+checked, else ``passed`` if any table passed, else ``not_applicable``.
+
+Sources: ``files`` checks read a local or mounted dataset (directory listings and
+Parquet footers only). ``engine`` checks inspect what an engine session can see using
+read-only ``SELECT`` statements (``information_schema.columns`` and ``count(*)``).
+Nothing here creates, replaces or writes tables or files, and no scale is inferred
+from a path, schema or catalog name: row-count expectations use only the scale the
+caller states.
+"""
+
+from __future__ import annotations
+
+import datetime
+import os
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from ..datagen.dbolympics import PERIODS as _DBOLYMPICS_PERIODS
+from . import _types
+from ._resources import check_benchmark_id, expected_row_counts, expected_schema, table_names
+
+COMPLETENESS = "completeness"
+SCHEMA = "schema"
+ROW_COUNT = "row_count"
+CONTENT = "content"
+LEVELS = (COMPLETENESS, SCHEMA, ROW_COUNT, CONTENT)
+
+PASSED = "passed"
+FAILED = "failed"
+NOT_APPLICABLE = "not_applicable"
+ERROR = "error"
+STATUSES = (PASSED, FAILED, NOT_APPLICABLE, ERROR)
+
+FILES = "files"
+ENGINE = "engine"
+SOURCES = (FILES, ENGINE)
+
+#: dbOlympics snapshot ``through-2025-Q4``: each table is one Parquet file per period.
+DBOLYMPICS_PERIODS = tuple(_DBOLYMPICS_PERIODS)
+
+_NATIVE_SUFFIXES = {"tpch": ".tbl", "tpcds": ".dat"}
+
+#: ClickBench's published Parquet stores dates/timestamps as integers and strings as
+#: binary; LakeBench casts them on load, so file-level checks compare names only.
+_FILE_TYPES_NOT_CANONICAL = ("clickbench",)
+
+
+@dataclass(frozen=True)
+class TableResult:
+    table: str
+    status: str
+    details: Mapping[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"table": self.table, "status": self.status, "details": dict(self.details)}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "TableResult":
+        return cls(table=data["table"], status=data["status"], details=dict(data.get("details") or {}))
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """Evidence from one check: what was checked, how, at which level, and the outcome per table."""
+
+    check: str
+    level: str
+    source: str
+    method: str
+    status: str
+    tables: Tuple[TableResult, ...] = ()
+    details: Mapping[str, Any] = field(default_factory=dict)
+    performed_at: Optional[str] = None
+
+    def __post_init__(self):
+        if self.level not in LEVELS:
+            raise ValueError(f"level must be one of: {', '.join(LEVELS)}.")
+        if self.status not in STATUSES:
+            raise ValueError(f"status must be one of: {', '.join(STATUSES)}.")
+        if self.source not in SOURCES:
+            raise ValueError(f"source must be one of: {', '.join(SOURCES)}.")
+        object.__setattr__(self, "tables", tuple(self.tables))
+
+    def table(self, name: str) -> Optional[TableResult]:
+        return next((result for result in self.tables if result.table == name), None)
+
+    @property
+    def summary(self) -> Dict[str, int]:
+        return {status: sum(1 for result in self.tables if result.status == status) for status in STATUSES}
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "check": self.check,
+            "level": self.level,
+            "source": self.source,
+            "method": self.method,
+            "status": self.status,
+            "summary": self.summary,
+            "tables": [result.to_dict() for result in self.tables],
+            "details": dict(self.details),
+            "performed_at": self.performed_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "CheckResult":
+        return cls(
+            check=data["check"],
+            level=data["level"],
+            source=data["source"],
+            method=data["method"],
+            status=data["status"],
+            tables=tuple(TableResult.from_dict(result) for result in data.get("tables") or ()),
+            details=dict(data.get("details") or {}),
+            performed_at=data.get("performed_at"),
+        )
+
+
+def aggregate_status(statuses: Iterable[str]) -> str:
+    statuses = set(statuses)
+    for status in (FAILED, ERROR, PASSED):
+        if status in statuses:
+            return status
+    return NOT_APPLICABLE
+
+
+def _now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _result(
+    check: str, level: str, source: str, method: str, tables: Sequence[TableResult], details: Mapping[str, Any]
+) -> CheckResult:
+    return CheckResult(
+        check=check,
+        level=level,
+        source=source,
+        method=method,
+        status=aggregate_status(result.status for result in tables),
+        tables=tuple(tables),
+        details=dict(details),
+        performed_at=_now(),
+    )
+
+
+def _whole_check(
+    check: str, level: str, source: str, method: str, tables: Sequence[str], status: str, reason: str, **details
+) -> CheckResult:
+    return _result(
+        check, level, source, method, [TableResult(table, status, {"reason": reason}) for table in tables], details
+    )
+
+
+def _scope(benchmark_id: str, tables: Optional[Iterable[str]]) -> Tuple[List[str], str]:
+    check_benchmark_id(benchmark_id)
+    known = table_names(benchmark_id)
+    if tables is None:
+        return known, "all"
+    tables = list(dict.fromkeys(tables))
+    unknown = sorted(set(tables) - set(known))
+    if unknown:
+        raise ValueError(f"Unknown {benchmark_id} tables: {', '.join(unknown)}")
+    return tables, "all" if set(tables) == set(known) else "subset"
+
+
+# file-level checks -------------------------------------------------------------------
+
+
+def _local_root(location: str) -> Optional[str]:
+    location = os.fspath(location)
+    if location.startswith("file://"):
+        from urllib.parse import urlparse
+        from urllib.request import url2pathname
+
+        parsed = urlparse(location)
+        return url2pathname(f"//{parsed.netloc}{parsed.path}" if parsed.netloc else parsed.path)
+    return None if "://" in location else location
+
+
+def table_data_files(benchmark_id: str, table_dir: str, data_format: str) -> List[str]:
+    """Data files of one table folder (hidden and ``_``-prefixed entries skipped), sorted."""
+    if data_format == "parquet":
+        matches = lambda name: name.endswith(".parquet")  # noqa: E731
+    elif data_format == "native" and benchmark_id in _NATIVE_SUFFIXES:
+        suffix = _NATIVE_SUFFIXES[benchmark_id]
+        # TPC-H parallel dbgen output is named <table>.tbl.<step>.
+        matches = lambda name: name.endswith(suffix) or (suffix + ".") in name  # noqa: E731
+    else:
+        return []
+    found = []
+    for directory, subdirectories, files in os.walk(table_dir):
+        subdirectories[:] = sorted(d for d in subdirectories if not d.startswith((".", "_")))
+        found.extend(
+            os.path.join(directory, name) for name in files if not name.startswith((".", "_")) and matches(name)
+        )
+    return sorted(found)
+
+
+def _files_or_failure(benchmark_id: str, root: str, table: str, data_format: str):
+    table_dir = os.path.join(root, table)
+    if not os.path.isdir(table_dir):
+        return None, TableResult(table, FAILED, {"reason": "table folder is missing", "location": table_dir})
+    files = table_data_files(benchmark_id, table_dir, data_format)
+    if not files:
+        return None, TableResult(table, FAILED, {"reason": f"no {data_format} data files", "location": table_dir})
+    return files, None
+
+
+def check_completeness(
+    benchmark_id: str, location: str, *, format: str = "parquet", tables: Optional[Iterable[str]] = None
+) -> CheckResult:
+    """Every required table has data under ``<location>/<table>/``; dbOlympics has each period exactly once."""
+    names, scope = _scope(benchmark_id, tables)
+    method = "directory_listing"
+    details = {"benchmark_id": benchmark_id, "format": format, "location": os.fspath(location), "scope": scope}
+    root = _local_root(location)
+    if root is None:
+        return _whole_check(
+            "files.completeness",
+            COMPLETENESS,
+            FILES,
+            method,
+            names,
+            ERROR,
+            "file checks need a local or mounted path; inspect the tables through an engine instead",
+            **details,
+        )
+    results = []
+    for table in names:
+        table_dir = os.path.join(root, table)
+        if format == "delta":
+            log = os.path.join(table_dir, "_delta_log")
+            commits = sorted(n for n in os.listdir(log) if n.endswith(".json")) if os.path.isdir(log) else []
+            status = PASSED if commits else FAILED
+            info = {"location": table_dir, "delta_log_commits": len(commits)}
+            if not commits:
+                info["reason"] = "no Delta transaction log"
+            results.append(TableResult(table, status, info))
+            continue
+        if format not in ("parquet", "native"):
+            results.append(TableResult(table, NOT_APPLICABLE, {"reason": f"no file layout defined for {format}"}))
+            continue
+        files, failure = _files_or_failure(benchmark_id, root, table, format)
+        if failure is not None:
+            results.append(failure)
+            continue
+        relative = [os.path.relpath(path, table_dir).replace(os.sep, "/") for path in files]
+        info: Dict[str, Any] = {"location": table_dir, "file_count": len(files)}
+        if benchmark_id == "dbolympics" and format == "parquet":
+            expected = [f"{period}.parquet" for period in DBOLYMPICS_PERIODS]
+            missing = [period for period, name in zip(DBOLYMPICS_PERIODS, expected) if name not in relative]
+            unexpected = sorted(set(relative) - set(expected))
+            info["periods"] = [period for period in DBOLYMPICS_PERIODS if f"{period}.parquet" in relative]
+            if missing or unexpected:
+                info.update(missing_periods=missing, unexpected_files=unexpected)
+                info["reason"] = "every period must be present exactly once and nothing else"
+                results.append(TableResult(table, FAILED, info))
+                continue
+        results.append(TableResult(table, PASSED, info))
+    if benchmark_id == "dbolympics":
+        details["periods"] = list(DBOLYMPICS_PERIODS)
+    return _result("files.completeness", COMPLETENESS, FILES, method, results, details)
+
+
+def _compare_columns(
+    expected: Sequence[Tuple[str, _types.TypeInfo]], observed: Sequence[Tuple[str, _types.TypeInfo]], compare_types
+) -> Dict[str, Any]:
+    observed_by_name = {name.lower(): info for name, info in observed}
+    expected_names = [name for name, _ in expected]
+    outcome: Dict[str, Any] = {
+        "missing_columns": [name for name in expected_names if name not in observed_by_name],
+        "extra_columns": sorted(set(observed_by_name) - set(expected_names)),
+        "type_mismatches": [],
+        "compatible_types": [],
+        "unchecked_types": [],
+    }
+    if compare_types:
+        for name, expected_type in expected:
+            observed_type = observed_by_name.get(name)
+            if observed_type is None:
+                continue
+            verdict = _types.compare(expected_type, observed_type)
+            entry = {"column": name, "expected": expected_type.display, "observed": observed_type.display}
+            if verdict == _types.MISMATCH:
+                outcome["type_mismatches"].append(entry)
+            elif verdict == _types.COMPATIBLE:
+                outcome["compatible_types"].append(entry)
+            elif verdict == _types.UNCHECKED:
+                outcome["unchecked_types"].append(entry)
+    return {key: value for key, value in outcome.items() if value}
+
+
+def _schema_status(outcome: Mapping[str, Any]) -> str:
+    return FAILED if any(outcome.get(k) for k in ("missing_columns", "extra_columns", "type_mismatches")) else PASSED
+
+
+def check_schema(
+    benchmark_id: str,
+    location: str,
+    *,
+    format: str = "parquet",
+    tables: Optional[Iterable[str]] = None,
+    compare_types: Optional[bool] = None,
+) -> CheckResult:
+    """Each table's Parquet files have exactly the canonical columns with compatible types (footers only)."""
+    names, scope = _scope(benchmark_id, tables)
+    if compare_types is None:
+        compare_types = benchmark_id not in _FILE_TYPES_NOT_CANONICAL
+    method = "parquet_footer"
+    details = {
+        "benchmark_id": benchmark_id,
+        "format": format,
+        "location": os.fspath(location),
+        "scope": scope,
+        "types_compared": compare_types,
+    }
+    root = _local_root(location)
+    if format != "parquet":
+        reason = (
+            "native text files are untyped; the schema is applied on load"
+            if format == "native"
+            else f"file-level schema inspection is not implemented for {format}; inspect through an engine"
+        )
+        return _whole_check("files.schema", SCHEMA, FILES, method, names, NOT_APPLICABLE, reason, **details)
+    if root is None:
+        return _whole_check(
+            "files.schema",
+            SCHEMA,
+            FILES,
+            method,
+            names,
+            ERROR,
+            "file checks need a local or mounted path; inspect the tables through an engine instead",
+            **details,
+        )
+    import pyarrow.parquet as pq
+
+    schemas = expected_schema(benchmark_id)
+    results = []
+    for table in names:
+        files, failure = _files_or_failure(benchmark_id, root, table, format)
+        if failure is not None:
+            results.append(failure)
+            continue
+        table_dir = os.path.join(root, table)
+        try:
+            # Every footer is read: a dataset's schema is otherwise taken from one file.
+            file_schemas = [pq.read_schema(path) for path in files]
+        except Exception as exc:  # unreadable footer: this table could not be checked
+            results.append(TableResult(table, ERROR, {"reason": _error_text(exc)}))
+            continue
+        first = file_schemas[0]
+        observed = [(f.name, _types.from_arrow(f.type)) for f in first]
+        outcome = _compare_columns(schemas[table.lower()], observed, compare_types)
+        inconsistent = [
+            os.path.relpath(path, table_dir).replace(os.sep, "/")
+            for path, file_schema in zip(files[1:], file_schemas[1:])
+            if not file_schema.equals(first, check_metadata=False)
+        ]
+        if inconsistent:
+            outcome["inconsistent_files"] = inconsistent
+        status = FAILED if inconsistent else _schema_status(outcome)
+        outcome["files_checked"] = len(files)
+        outcome["reference_file"] = os.path.relpath(files[0], table_dir).replace(os.sep, "/")
+        if status == FAILED:
+            outcome["reason"] = "columns or types differ from the canonical schema, or files disagree"
+        results.append(TableResult(table, status, outcome))
+    return _result("files.schema", SCHEMA, FILES, method, results, details)
+
+
+def _count_lines(path: str) -> int:
+    count = 0
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            count += chunk.count(b"\n")
+    return count
+
+
+def _row_count_result(table: str, expected: Optional[int], observed: int, extra: Mapping[str, Any]) -> TableResult:
+    info = dict(extra, observed=observed)
+    if expected is None:
+        info["reason"] = "the benchmark defines no exact row count for this table at the stated scale"
+        return TableResult(table, NOT_APPLICABLE, info)
+    info["expected"] = expected
+    if observed != expected:
+        info["reason"] = "row count differs from the count defined for the stated scale"
+        return TableResult(table, FAILED, info)
+    return TableResult(table, PASSED, info)
+
+
+def check_row_counts(
+    benchmark_id: str,
+    location: str,
+    scale: Optional[float],
+    *,
+    format: str = "parquet",
+    tables: Optional[Iterable[str]] = None,
+) -> CheckResult:
+    """
+    Compares row counts with the counts the benchmark defines at ``scale``.
+
+    ``scale`` is the generation scale the caller states (e.g. from the manifest); it is
+    never inferred. Parquet counts come from footers, native counts from line counts.
+    """
+    from .scale import normalize_scale
+
+    scale = normalize_scale(scale)
+    names, scope = _scope(benchmark_id, tables)
+    method = {"parquet": "parquet_footer", "native": "line_count"}.get(format, "none")
+    details = {
+        "benchmark_id": benchmark_id,
+        "format": format,
+        "location": os.fspath(location),
+        "scope": scope,
+        "scale": scale,
+        "scale_source": "caller",
+    }
+    root = _local_root(location)
+    if format not in ("parquet", "native"):
+        return _whole_check(
+            "files.row_count",
+            ROW_COUNT,
+            FILES,
+            method,
+            names,
+            NOT_APPLICABLE,
+            f"file-level row counting is not implemented for {format}; inspect through an engine",
+            **details,
+        )
+    if root is None:
+        return _whole_check(
+            "files.row_count",
+            ROW_COUNT,
+            FILES,
+            method,
+            names,
+            ERROR,
+            "file checks need a local or mounted path; inspect the tables through an engine instead",
+            **details,
+        )
+    expected_counts = expected_row_counts(benchmark_id, scale)
+    results = []
+    for table in names:
+        files, failure = _files_or_failure(benchmark_id, root, table, format)
+        if failure is not None:
+            results.append(failure)
+            continue
+        try:
+            if format == "parquet":
+                import pyarrow.parquet as pq
+
+                observed = sum(pq.ParquetFile(path).metadata.num_rows for path in files)
+            else:
+                observed = sum(_count_lines(path) for path in files)
+        except Exception as exc:
+            results.append(TableResult(table, ERROR, {"reason": f"{type(exc).__name__}: {exc}"}))
+            continue
+        results.append(_row_count_result(table, expected_counts.get(table), observed, {"files": len(files)}))
+    return _result("files.row_count", ROW_COUNT, FILES, method, results, details)
+
+
+def check_dataset_files(
+    benchmark_id: str,
+    location: str,
+    scale: Optional[float],
+    *,
+    format: str = "parquet",
+    tables: Optional[Iterable[str]] = None,
+) -> List[CheckResult]:
+    """Runs the completeness, schema and row-count file checks."""
+    tables = None if tables is None else list(tables)
+    return [
+        check_completeness(benchmark_id, location, format=format, tables=tables),
+        check_schema(benchmark_id, location, format=format, tables=tables),
+        check_row_counts(benchmark_id, location, scale, format=format, tables=tables),
+    ]
+
+
+def verify_manifest(manifest, tables: Optional[Iterable[str]] = None):
+    """Runs the file checks against ``manifest.location`` at its stated generation scale; returns a new manifest."""
+    if manifest.location is None:
+        raise ValueError("The manifest has no location to check.")
+    results = check_dataset_files(
+        manifest.benchmark_id, manifest.location, manifest.generation_scale, format=manifest.format, tables=tables
+    )
+    return manifest.with_verification(results)
+
+
+# engine-visible inspection -----------------------------------------------------------
+
+
+def _qualified_table(table: str, catalog: Optional[str], schema: Optional[str], dialect: Optional[str]) -> str:
+    from sqlglot import exp
+
+    return exp.table_(table, db=schema, catalog=catalog).sql(dialect=dialect)
+
+
+def _literal(value: str, dialect: Optional[str]) -> str:
+    from sqlglot import exp
+
+    return exp.Literal.string(value).sql(dialect=dialect)
+
+
+def _query_rows(session, sql: str) -> List[tuple]:
+    from ..execution.session import CompletedQueryHandle, ExecutionError
+
+    handle = session.submit(sql, kind="query", tag="lakebench.dataset_check")
+    try:
+        if isinstance(handle, CompletedQueryHandle):
+            raise ExecutionError(
+                "this engine has no streaming session; its results cannot be read for inspection",
+                category="unsupported",
+            )
+        rows: List[tuple] = []
+        for batch in handle.batches():
+            if hasattr(batch, "to_pylist"):
+                rows.extend(tuple(row.values()) for row in batch.to_pylist())
+            else:
+                rows.extend(tuple(row) for row in batch)
+        return rows
+    finally:
+        handle.close()
+
+
+def _error_text(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+def inspect_engine_tables(
+    session_or_engine: Any,
+    benchmark_id: str,
+    *,
+    scale: Optional[float] = None,
+    catalog: Optional[str] = None,
+    schema: Optional[str] = None,
+    dialect: Optional[str] = None,
+    tables: Optional[Iterable[str]] = None,
+    columns: bool = True,
+    row_counts: bool = True,
+    compare_types: bool = True,
+) -> List[CheckResult]:
+    """
+    Inspects benchmark tables as an engine sees them, with read-only ``SELECT`` statements.
+
+    ``session_or_engine`` is an open `QuerySession` (left open) or an engine (a session
+    is opened and closed here). Columns come from one ``information_schema.columns``
+    query filtered by ``catalog``/``schema`` when given; row counts from
+    ``SELECT count(*)`` per table. ``scale`` is the generation scale the caller states;
+    with ``None`` only scale-independent counts are compared and observed counts are
+    still reported. ``dialect`` is the SQLGlot dialect used to quote identifiers and to
+    parse reported type names. Returns completeness, schema and row-count results with
+    source ``engine``.
+    """
+    from ..execution.session import open_session
+    from .scale import normalize_scale
+
+    scale = normalize_scale(scale)
+    names, scope = _scope(benchmark_id, tables)
+    owns_session = not hasattr(session_or_engine, "submit")
+    session = open_session(session_or_engine) if owns_session else session_or_engine
+    try:
+        info = getattr(session, "session_info", None)
+        details: Dict[str, Any] = {
+            "benchmark_id": benchmark_id,
+            "scope": scope,
+            "catalog": catalog,
+            "schema": schema,
+            "dialect": dialect,
+            "engine_id": getattr(info, "engine_id", None),
+            "engine_flavor": getattr(info, "engine_flavor", None),
+        }
+
+        observed_columns: Optional[Dict[str, List[Tuple[str, _types.TypeInfo]]]] = None
+        schemas_seen: Dict[str, Dict[str, List[Tuple[str, _types.TypeInfo]]]] = {}
+        columns_error = None
+        columns_sql = None
+        if columns:
+            filters = ["lower(table_name) IN (" + ", ".join(_literal(t.lower(), dialect) for t in names) + ")"]
+            if schema is not None:
+                filters.append(f"lower(table_schema) = {_literal(schema.lower(), dialect)}")
+            if catalog is not None:
+                filters.append(f"lower(table_catalog) = {_literal(catalog.lower(), dialect)}")
+            columns_sql = (
+                "SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns WHERE "
+                + " AND ".join(filters)
+                + " ORDER BY table_schema, table_name, ordinal_position"
+            )
+            try:
+                observed_columns = {}
+                for table_schema, table_name, column_name, data_type in _query_rows(session, columns_sql):
+                    by_schema = schemas_seen.setdefault(str(table_name).lower(), {})
+                    by_schema.setdefault(str(table_schema), []).append(
+                        (str(column_name).lower(), _types.from_sql_text(str(data_type), dialect))
+                    )
+                for table_name, by_schema in schemas_seen.items():
+                    # Without a schema filter a name may match tables in several schemas.
+                    observed_columns[table_name] = next(iter(by_schema.values())) if len(by_schema) == 1 else []
+            except Exception as exc:
+                observed_columns = None
+                columns_error = _error_text(exc)
+
+        counts: Dict[str, Any] = {}
+        count_sql: Dict[str, str] = {}
+        if row_counts:
+            for table in names:
+                count_sql[table] = f"SELECT count(*) FROM {_qualified_table(table, catalog, schema, dialect)}"
+                try:
+                    rows = _query_rows(session, count_sql[table])
+                    counts[table] = int(rows[0][0])
+                except Exception as exc:
+                    counts[table] = exc
+    finally:
+        if owns_session:
+            session.close()
+
+    results = []
+    # completeness: the table is visible through information_schema or answers count(*)
+    completeness = []
+    for table in names:
+        listed = observed_columns is not None and table.lower() in observed_columns
+        counted = table in counts and not isinstance(counts[table], Exception)
+        evidence = [m for m, ok in (("information_schema", listed), ("count", counted)) if ok]
+        if evidence:
+            completeness.append(TableResult(table, PASSED, {"visible_via": evidence}))
+        elif observed_columns is not None:
+            # information_schema answered and does not list the table, and count(*) (if run) failed.
+            extra = {"reason": "table is not visible to the engine"}
+            if table in counts:
+                extra["count_error"] = _error_text(counts[table])
+            completeness.append(TableResult(table, FAILED, extra))
+        else:
+            # A failed count(*) alone cannot tell a missing table from a permission or engine error.
+            extra = {"reason": columns_error or "information_schema was not queried"}
+            if table in counts:
+                extra["count_error"] = _error_text(counts[table])
+            completeness.append(TableResult(table, ERROR, extra))
+    results.append(
+        _result(
+            "engine.completeness",
+            COMPLETENESS,
+            ENGINE,
+            "information_schema+count" if columns and row_counts else ("information_schema" if columns else "count"),
+            completeness,
+            details,
+        )
+    )
+
+    if columns:
+        schema_results = []
+        expected_by_table = expected_schema(benchmark_id)
+        for table in names:
+            if observed_columns is None:
+                schema_results.append(TableResult(table, ERROR, {"reason": columns_error}))
+                continue
+            found_in = sorted(schemas_seen.get(table.lower(), {}))
+            if len(found_in) > 1:
+                reason = f"table name found in several schemas ({', '.join(found_in)}); pass schema="
+                schema_results.append(TableResult(table, ERROR, {"reason": reason}))
+                continue
+            observed = observed_columns.get(table.lower())
+            if not observed:
+                schema_results.append(TableResult(table, FAILED, {"reason": "table is not listed"}))
+                continue
+            outcome = _compare_columns(expected_by_table[table.lower()], observed, compare_types)
+            status = _schema_status(outcome)
+            if status == FAILED:
+                outcome["reason"] = "columns or types differ from the canonical schema"
+            schema_results.append(TableResult(table, status, outcome))
+        results.append(
+            _result(
+                "engine.schema",
+                SCHEMA,
+                ENGINE,
+                "information_schema",
+                schema_results,
+                dict(details, sql=columns_sql, types_compared=compare_types),
+            )
+        )
+
+    if row_counts:
+        expected_counts = expected_row_counts(benchmark_id, scale)
+        count_results = []
+        for table in names:
+            observed = counts[table]
+            if isinstance(observed, Exception):
+                listed = observed_columns is not None and table.lower() in observed_columns
+                status = ERROR if (observed_columns is None or listed) else FAILED
+                count_results.append(
+                    TableResult(table, status, {"reason": _error_text(observed), "sql": count_sql[table]})
+                )
+                continue
+            count_results.append(
+                _row_count_result(table, expected_counts.get(table), observed, {"sql": count_sql[table]})
+            )
+        results.append(
+            _result(
+                "engine.row_count",
+                ROW_COUNT,
+                ENGINE,
+                "count",
+                count_results,
+                dict(details, scale=scale, scale_source="caller"),
+            )
+        )
+    return results
+
+
+def describe_checks() -> Dict[str, Any]:
+    """Machine-readable description of the check levels, statuses and checks provided here."""
+    return {
+        "levels": list(LEVELS),
+        "statuses": list(STATUSES),
+        "sources": list(SOURCES),
+        "checks": [
+            {
+                "check": "files.completeness",
+                "level": COMPLETENESS,
+                "source": FILES,
+                "formats": ["parquet", "native", "delta"],
+            },
+            {"check": "files.schema", "level": SCHEMA, "source": FILES, "formats": ["parquet"]},
+            {"check": "files.row_count", "level": ROW_COUNT, "source": FILES, "formats": ["parquet", "native"]},
+            {"check": "engine.completeness", "level": COMPLETENESS, "source": ENGINE, "formats": []},
+            {"check": "engine.schema", "level": SCHEMA, "source": ENGINE, "formats": []},
+            {"check": "engine.row_count", "level": ROW_COUNT, "source": ENGINE, "formats": []},
+        ],
+        "not_provided": {CONTENT: "result/content verification is query validation (lakebench.execution validators)"},
+    }
