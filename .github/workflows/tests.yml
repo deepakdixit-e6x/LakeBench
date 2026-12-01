@@ -21,6 +21,13 @@ jobs:
       - name: Install dev dependencies
         run: uv sync --group dev
 
+      - name: No merge conflict markers
+        run: |
+          if git grep -n -I -E '^(<<<<<<<|>>>>>>>)( |$)' -- . ':!*.sql'; then
+            echo "::error::Merge conflict markers are committed in the files above."
+            exit 1
+          fi
+
       - name: Ruff check
         run: uv run ruff check src/ tests/
 
