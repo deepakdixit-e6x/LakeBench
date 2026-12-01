@@ -44,7 +44,7 @@ Conventions:
 
 | # | Task | Req | Upstream | Depends | Tests |
 |---|---|---|---|---|---|
-| 3.1 | ADR: package location/name (e.g. `src/e6_lakebench_service`), public facade, type signatures | LB-EXEC-01, §API shape | No | 0.1 | Reviewed ADR |
+| 3.1 | ADR: package location/name (e.g. `src/lakebench_api`), public facade, type signatures | LB-EXEC-01, §API shape | No | 0.1 | Reviewed ADR |
 | 3.2 | Descriptor types + versioned deterministic JSON serialization | LB-META-02/03 | No | 3.1 | Round-trip tests |
 | 3.3 | Registry + lazy factory `create_engine(id, config)`; register existing engines without importing SDKs | LB-META-01/07, LB-EXT-03 | No | 3.2 | T-01, T-11 |
 | 3.4 | Config schemas: types/defaults/enums, auth alternatives, secret annotations, pre-session validation | LB-META-04 | No | 3.3 | T-12 |
