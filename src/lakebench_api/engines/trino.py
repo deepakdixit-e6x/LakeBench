@@ -52,7 +52,9 @@ def common_fields() -> tuple[ConfigField, ...]:
         ConfigField("source", "string", default="lakebench", min_length=1, description="Client source name."),
         ConfigField("verify", "boolean", description="Verify the server's TLS certificate (default true)."),
         ConfigField("ca_bundle_path", "string", min_length=1, description="CA bundle used to verify TLS."),
-        ConfigField("request_timeout", "number", minimum=0, description="Per-HTTP-request timeout in seconds."),
+        ConfigField(
+            "request_timeout", "number", exclusive_minimum=0, description="Per-HTTP-request timeout in seconds."
+        ),
         ConfigField(
             "connection_options",
             "object",

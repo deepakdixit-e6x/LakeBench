@@ -46,6 +46,8 @@ def test_galaxy_spec_builds_its_own_profile(fake_trino):  # noqa: F811
         ("trino", {"verify": False, "ca_bundle_path": "/ca.pem"}),
         ("trino", {"connection_options": {"auth": "x"}}),
         ("trino", {"auth": {"method": "basic"}}),
+        ("trino", {"request_timeout": 0}),  # review finding 5: must be > 0
+        ("trino", {"request_timeout": -1.5}),
         ("starburst_galaxy", {"auth": {"method": "none"}}),  # Galaxy has no unauthenticated mode
     ],
 )

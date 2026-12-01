@@ -54,6 +54,8 @@ class ConfigField:
     secret: bool = False
     description: str = ""
     minimum: float | None = None
+    #: Exclusive lower bound ("exclusiveMinimum"), e.g. for timeouts that must be > 0.
+    exclusive_minimum: float | None = None
     min_length: int | None = None
     pattern: str | None = None
     #: For "object" fields: keys the object must not contain.
@@ -75,6 +77,8 @@ class ConfigField:
             schema["enum"] = list(self.enum)
         if self.minimum is not None:
             schema["minimum"] = self.minimum
+        if self.exclusive_minimum is not None:
+            schema["exclusiveMinimum"] = self.exclusive_minimum
         if self.min_length is not None:
             schema["minLength"] = self.min_length
         if self.pattern is not None:
