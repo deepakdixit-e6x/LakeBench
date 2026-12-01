@@ -78,7 +78,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest   # sdist + manylinux wheel with the vendored tpcgen binary
-          - os: macos-latest    # pure py3-none-any wheel (no bundled binary)
+          # Pure py3-none-any wheel: the build hook bundles tpcgen only on Linux/Windows x86_64,
+          # so an ARM Linux runner yields the pure wheel (macOS runners were not available).
+          - os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -86,13 +88,16 @@ jobs:
           ref: ${{ needs.verify.outputs.tag }}
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Build
+        env:
+          MATRIX_OS: ${{ matrix.os }}
         run: |
-          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then uv build; else uv build --wheel; fi
+          if [ "$MATRIX_OS" = "ubuntu-latest" ]; then uv build; else uv build --wheel; fi
           ls -l dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-${{ matrix.os }}
           path: dist/*
+          if-no-files-found: error
 
   images:
     needs: [verify, test]
