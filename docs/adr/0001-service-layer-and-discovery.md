@@ -255,3 +255,56 @@ registering them later needs only a spec module.
 2. **`jsonschema`**: allowed, as a new optional extra `api` (`lakebench[api]`). It is imported
    lazily inside `validate_engine_config` / `create_engine`; `describe_*` works without it (T-01).
 3. **Other existing engines**: register only the initial seven now; others on demand.
+
+## Decisions made during implementation (tasks 3.2-3.6)
+
+1. **`EngineSpec.build` takes the engine class**: `build(engine_class, config)` instead of
+   `build(config)`. `create_engine` validates, checks the spec's `required_modules` (so an
+   adapter module that imports its SDK at top level still fails with the install hint), imports
+   the class from `engine_class_path`, runs its `verify_dependencies()` if present, then calls
+   `build`. `engine_class_path` stays the single place a spec names its
+   class, and fixture adapters can supply any class.
+2. **Static capability facts, parity-tested**: specs declare `required_modules`,
+   `install_extra`, `sql_rendering_profile` and `supports_load` literally instead of reading
+   them from the engine class during discovery, so a third-party spec whose class module imports
+   an SDK at top level still describes without importing it. A test asserts the built-in specs
+   match the class flags and that `build()` maps only to real constructor parameters.
+3. **Installed status without importing parents**: `importlib.util.find_spec("databricks.sql")`
+   imports `databricks`; discovery instead resolves submodules on the parent's search path
+   (`lakebench_api.registry.module_available`), so no package of an optional SDK is imported.
+4. **`BenchmarkSpec` shape** (not fixed by this ADR): `benchmark_id`, `benchmark_class_path`,
+   `describe(benchmark_class) -> BenchmarkDescriptor`, `build(benchmark_class, engine, config)`.
+   `create_benchmark` passes `config` as constructor keyword arguments. Counts, streams, modes,
+   versions and canonical query scales are read from the core class registries.
+5. **Hash definition**: per resource, the line `"<name>\t<sha256 of file bytes>\n"`; lines
+   sorted, joined, sha256. Bytes are hashed as committed (`.gitattributes` pins LF), so per-file
+   digests equal the bundled generation/source manifests (tested). Schema: TPC `ddl/canonical/*.sql`
+   (canonical plus variants), ClickBench canonical `ddl.sql` (not the Fabric DW override),
+   dbOlympics `schema/schema.json` and `schema/ddl/*.sql`. Queries: TPC `sf<scale>/<query>` for
+   every executable query at both pinned scales, ClickBench and dbOlympics query files.
+6. **Template counts**: `executable - sum(len(variants) - 1)` from `QUERY_TEMPLATE_VARIANTS`
+   (TPC-DS 103 - 4 = 99). ClickBench and dbOlympics are fixed query lists, so
+   `template_query_count` is `None`.
+7. **Scales**: canonical query scales come from `QUERY_SET_SCALE_FACTORS` (TPC: 1000, 10000);
+   dbOlympics reference scales come from its `source_manifest.json`. Generation ranges are
+   declared in the spec modules from the generators' validation: TPC any scale > 0, dbOlympics
+   any positive integer, ClickBench `None` (single fixed dataset).
+8. **dbOlympics `MODE_REGISTRY`**: added `MODE_REGISTRY = ["query", "power_test"]` to the core
+   class and used it in `run()`, so workload modes come from a registry for every benchmark.
+9. **`ConfigField.min_length`** and **`ConfigSchema.mutually_exclusive`** (published as
+   `allOf: [{"not": {"required": [...]}}]`) were added for `minLength` in the e6data example and
+   DuckDB's `cost_per_hour` / `cost_per_vcore_hour` exclusivity. Secret fields cannot declare a
+   default. DuckDB `storage_options` and e6data `connection_options` are marked secret because
+   they may carry credentials or certificates. `ConfigField.forbidden_keys` (published as
+   `propertyNames: {not: {enum: [...]}}`) keeps e6data's reserved connector keys out of
+   `connection_options`. Validation uses a strict `integer` type (no `443.0`, no booleans) and
+   normalizes nested read-only mappings and tuples first.
+10. **Validation errors carry no values**: `ConfigError.issues` are `(path, message)` pairs
+    built from schema keywords; for the `auth` `oneOf`, only the alternative selected by
+    `method` is reported. `jsonschema` messages (which echo instances) are never used.
+11. **Declared capabilities reflect current adapters**: cancellation is `none` and native query
+    handles are `after_completion`/`none` until the Phase 4 contract work (4.3-4.5) changes the
+    adapters; specs bump then. e6data `table_formats` is empty: it is query-only on catalog tables.
+12. **Python gate**: `import lakebench_api` raises `ImportError` below 3.10; its tests use
+    `pytest.importorskip` so the 3.8/3.9 CI legs skip them. `jsonschema` is also in the `dev`
+    dependency group (3.10+) so CI exercises validation.

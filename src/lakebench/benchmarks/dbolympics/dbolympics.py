@@ -27,6 +27,7 @@ class DBOlympics(BaseBenchmark):
     BENCHMARK_IMPL_REGISTRY = {DuckDB: None, E6Data: None}
     TABLE_REGISTRY = [table["name"] for table in source_schema()["tables"]]
     QUERY_REGISTRY = [f"q{number:03}" for number in range(1, 410)]
+    MODE_REGISTRY = ["query", "power_test"]
     RESULT_SCHEMA = BaseBenchmark.RESULT_SCHEMA
 
     def __init__(
@@ -106,7 +107,7 @@ class DBOlympics(BaseBenchmark):
         return rows, {"row_count": str(count)}
 
     def run(self, mode: str = "query"):
-        if mode not in ("query", "power_test"):
+        if mode not in self.MODE_REGISTRY:
             raise ValueError("DBOlympics supports mode='query' or 'power_test' on existing tables.")
         self.mode = mode
         result_start = len(self.results)
