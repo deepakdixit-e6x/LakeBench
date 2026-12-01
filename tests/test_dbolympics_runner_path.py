@@ -77,3 +77,51 @@ def test_cancellation_stops_the_run(duck_engine):
     benchmark.run(cancellation=token)
     assert benchmark.last_run_result.outcome == "cancelled"
     assert benchmark.results == []
+
+
+# --- regressions from code review -------------------------------------------------------------
+
+
+def test_arrow_intervals_compare_like_db_api_values():
+    duckdb = pytest.importorskip("duckdb")
+    from lakebench.benchmarks.dbolympics._check import cell_text, normalize_arrow_value
+    from lakebench.execution.runner import CapturedResult
+
+    con = duckdb.connect()
+    sql = "SELECT INTERVAL '1 day 2 hours', INTERVAL '3 months', [INTERVAL '1 month 2 days 3 seconds']"
+    db_api = con.execute(sql).fetchall()[0]
+    arrow = CapturedResult(batches=list(con.execute(sql).to_arrow_reader(10))).rows()[0]
+    assert [cell_text(v) for v in db_api] == [cell_text(normalize_arrow_value(v)) for v in arrow]
+
+
+def test_failed_session_open_leaves_engine_metadata_unchanged(duck_engine):
+    duck_engine.extended_engine_metadata = {"existing": "1"}
+    benchmark = DBOlympics(duck_engine, "runner", query_list=["q001"])
+    with pytest.raises(Exception):
+        benchmark.run(session_settings={"no_such_setting_xyz": "1"})
+    assert duck_engine.extended_engine_metadata == {"existing": "1"}
+
+
+def test_repeated_queries_run_each_time(duck_engine):
+    benchmark = DBOlympics(duck_engine, "runner", query_list=["q001", "q001"])
+    benchmark.run(plan=RunPlan())
+    assert [a.query_id for a in benchmark.last_run_result.attempts] == ["q001", "q001#2"]
+    assert [r["test_item"] for r in benchmark.results] == ["q001", "q001"]
+
+
+def test_legacy_rows_keep_validation_error_detail_and_error_status(duck_engine, monkeypatch):
+    monkeypatch.setattr(
+        benchmark_module, "reference_rows", lambda sf, name: (_ for _ in ()).throw(ValueError("bad zip"))
+    )
+    benchmark = DBOlympics(duck_engine, "runner", query_list=["q001"], validate=True)
+    original = benchmark._return_query_definition
+    benchmark.run(plan=RunPlan())
+    telemetry = benchmark.results[0]["execution_telemetry"]
+    assert telemetry["validation_status"] == "validation_error"
+    assert "bad zip" in telemetry["validation_error"]
+
+    broken = DBOlympics(duck_engine, "runner", query_list=["q001"])
+    monkeypatch.setattr(broken, "_return_query_definition", lambda name: "SELECT * FROM missing_table")
+    broken.run(plan=RunPlan())
+    assert broken.results[0]["execution_telemetry"]["validation_status"] == "error"
+    assert original

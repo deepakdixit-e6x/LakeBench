@@ -10,7 +10,7 @@ import io
 import json
 import re
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from functools import lru_cache
@@ -137,3 +137,18 @@ def reference_rows(scale_factor: int, query_name: str) -> list:
         if int(metadata["scale_factor"]) != scale_factor or metadata["loaded"] != "2025-Q4" or metadata["seed"] != 42:
             raise ValueError("Reference scale, snapshot or seed does not match the dbOlympics contract.")
         return parse_csv(archive.read(f"{query_name}.csv").decode("utf-8"))
+
+
+def normalize_arrow_value(value):
+    """
+    Maps values that Arrow and DB-API cursors represent differently onto the DB-API form
+    the references are compared against. Arrow intervals (`MonthDayNano`) become the
+    `timedelta` DuckDB's DB-API returns, which counts a month as 30 days.
+    """
+    if type(value).__name__ == "MonthDayNano" and hasattr(value, "months"):
+        return timedelta(days=value.months * 30 + value.days, microseconds=value.nanoseconds // 1000)
+    if isinstance(value, list):
+        return [normalize_arrow_value(v) for v in value]
+    if isinstance(value, dict):
+        return {k: normalize_arrow_value(v) for k, v in value.items()}
+    return value

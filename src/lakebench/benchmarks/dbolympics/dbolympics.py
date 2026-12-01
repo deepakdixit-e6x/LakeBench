@@ -6,7 +6,7 @@ import json
 from ...engines.duckdb import DuckDB
 from ...engines.e6data import E6Data
 from ..base import BaseBenchmark
-from ._check import compare_rows, reference_rows
+from ._check import compare_rows, normalize_arrow_value, reference_rows
 from ._render import render_query
 from ._resources import resource_bytes, source_manifest, source_schema
 
@@ -198,6 +198,7 @@ class DBOlympics(BaseBenchmark):
             QuerySpec,
             ReferenceSpec,
             RunPlan,
+            SessionCapable,
             ValidationInfo,
             Workload,
             WorkloadRunner,
@@ -206,10 +207,21 @@ class DBOlympics(BaseBenchmark):
         )
 
         # Load references and render SQL before anything is timed.
+        if session_settings and not isinstance(self.engine, SessionCapable):
+            raise ValueError(
+                f"{type(self.engine).__name__} has no native query session, so session_settings cannot be applied."
+            )
         expected_rows = {}
         reference_errors = {}
         specs = []
+        name_by_id = {}
         for name in self.query_list:
+            # Repeated names run each time (as on the legacy path) under unique IDs.
+            query_id, occurrence = name, 1
+            while query_id in name_by_id:
+                occurrence += 1
+                query_id = f"{name}#{occurrence}"
+            name_by_id[query_id] = name
             reference = None
             if self.validate:
                 reference = ReferenceSpec(f"dbolympics:seed42:sf{self.scale_factor}:{name}")
@@ -221,25 +233,28 @@ class DBOlympics(BaseBenchmark):
             try:
                 rendered = self._return_query_definition(name)
             except Exception as error:
-                spec = QuerySpec.unrenderable(name, source, error)
+                spec = QuerySpec.unrenderable(query_id, source, error)
             else:
-                spec = QuerySpec.from_sql(name, rendered, source_sql=source, source_dialect="postgres")
+                spec = QuerySpec.from_sql(query_id, rendered, source_sql=source, source_dialect="postgres")
             specs.append(dataclasses.replace(spec, reference=reference))
 
         plan = plan or RunPlan()
         if self.validate and plan.capture == "discard":
-            # Validation compares rows from the timed run itself (LB-VAL-02); keep one row
-            # more than the largest reference so extra rows are detected.
+            # Validation compares rows from the timed run itself (LB-VAL-02), so validate=True
+            # always captures: one row more than the largest reference, so extra rows are
+            # detected. The effective policy is recorded in every attempt's capture_policy.
             largest = max((len(rows) for rows in expected_rows.values()), default=0)
             plan = dataclasses.replace(plan, capture=f"bounded:{largest + 1}")
 
         def validator(query, captured):
             reference_id = query.reference.reference_id if query.reference else None
-            if query.query_id in reference_errors:
-                raise reference_errors[query.query_id]
-            if captured.truncated and captured.captured_rows <= len(expected_rows[query.query_id]):
+            name = name_by_id[query.query_id]
+            if name in reference_errors:
+                raise reference_errors[name]
+            if captured.truncated and captured.captured_rows <= len(expected_rows[name]):
                 raise ValueError(f"capture limit {plan.capture} is smaller than the reference result")
-            differences = compare_rows(expected_rows[query.query_id], captured.rows())
+            rows = [tuple(normalize_arrow_value(v) for v in row) for row in captured.rows()]
+            differences = compare_rows(expected_rows[name], rows)
             return ValidationInfo(
                 method="pinned_reference",
                 status="wrong_result" if differences else "passed",
@@ -263,9 +278,10 @@ class DBOlympics(BaseBenchmark):
         )
         engine_metadata = self.engine.extended_engine_metadata
         saved_metadata = dict(engine_metadata)
-        engine_metadata.update(self._run_metadata)
-        session = open_session(self.engine, settings or None)
+        session = None
         try:
+            session = open_session(self.engine, settings or None)
+            engine_metadata.update(self._run_metadata)
             result = WorkloadRunner(
                 session,
                 workload,
@@ -277,12 +293,23 @@ class DBOlympics(BaseBenchmark):
             ).run()
             self.last_run_result = result
             sql_by_query = {spec.query_id: spec.sql or None for spec in specs}
+            final_attempts = {(a.query_id, a.repetition): a for a in result.attempts if not a.is_warmup}
             for row in to_timer_results(result.attempts):
                 row = list(row)
-                row[9] = sql_by_query.get(row[1])
+                query_id = row[1]
+                attempt = final_attempts[(query_id, row[5])]
+                row[1] = name_by_id.get(query_id, query_id)
+                row[9] = sql_by_query.get(query_id)
+                telemetry = row[8]
+                # Same telemetry meaning as the legacy path.
+                if not attempt.succeeded:
+                    telemetry["validation_status"] = "error"
+                elif attempt.validation.status == "validation_error" and attempt.validation.detail:
+                    telemetry["validation_error"] = attempt.validation.detail
                 self.timer.results.append(tuple(row))
             self.post_results()
         finally:
-            session.close()
+            if session is not None:
+                session.close()
             engine_metadata.clear()
             engine_metadata.update(saved_metadata)
