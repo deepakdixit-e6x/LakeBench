@@ -27,7 +27,8 @@ uv run --extra e6data python scripts/run_e6data_tpcds.py --catalog YOUR_CATALOG
 ```
 
 The wrapper defaults to TLS on port 443. For a plaintext endpoint, add
-`--port 80 --insecure`. You can also set `E6DATA_CATALOG` instead of passing
+`--insecure` (port 80 unless `--port` is given). `--scale-factor` (default 1000)
+sets the recorded scale factor and the default schema `tpcds_<sf>_delta`. You can also set `E6DATA_CATALOG` instead of passing
 `--catalog`. Use `--iterations 3` for three measured runs or `--output path.json`
 to choose the report location. By default, JSON reports go under `reports/e6data/`.
 Reports include per-query success, timings, errors, SQL, and connector telemetry;
@@ -95,6 +96,10 @@ Configure result caching on the target cluster as required for the comparison;
 the adapter does not change cluster settings. Run a warm-up separately if needed.
 Remote cores and engine version remain unknown unless explicitly supplied.
 The connector version is recorded separately in engine properties.
+
+The `E6Data` engine also defaults to `port=443, secure=True`, because the access
+token is sent to the cluster. Earlier versions defaulted to plaintext on port 80;
+for a plaintext endpoint pass `port=80, secure=False` explicitly.
 
 Use `connection_options` for connector settings such as `ssl_cert`,
 `grpc_options`, `cluster_name`, `auto_resume`, or `require_fastbinary`. Host,
