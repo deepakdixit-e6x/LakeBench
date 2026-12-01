@@ -1387,7 +1387,7 @@ wheels = [
 
 [[package]]
 name = "lakebench"
-version = "2.2.0"
+version = "2.2.0+e6.1"
 source = { editable = "." }
 dependencies = [
     { name = "fsspec" },
