@@ -145,6 +145,13 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
   snowflake-connector-python 4.8.0 (`execute_async` for the query ID on submit, status polling,
   `SYSTEM$CANCEL_QUERY`, result cache off by default, exact decimals). Not qualified: no
   Snowflake account; tested with a fake connector. `lakebench_api` spec `snowflake`.
+- 2026-12-02: 6.1 and 6.3 in review on `feature/dataset-manifest-checks`: `lakebench.dataset`
+  (core, Maybe) with the `lakebench.dataset/1` manifest and stable `manifest_id`,
+  `resolve_query_scale` (strict / allow_fallback; opt-in `query_scale_mode` on TPC-H/TPC-DS,
+  default unchanged), read-only `dataset_manifest()` on every generator, and completeness /
+  schema / row-count checks over files and through engine sessions with per-table evidence.
+  `lakebench_api.describe_dataset_checks()` (No). Decisions in ADR-0003, usage in
+  `docs/datasets.md`. Engine inspection tested against DuckDB only.
 - Still open: 2.5 (largely covered by `SUPPORTS_LOAD` and query-only engines), 6.1, 6.3, 6.4, 7.x.
   Nothing is live-qualified; e6data, DBSQL, Snowflake and Galaxy need real endpoints (deferred
   by the user).
