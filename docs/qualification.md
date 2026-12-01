@@ -27,8 +27,8 @@ Each cell has a `state`, an optional `evidence` record and a `source` (`bundled`
 | State | Meaning |
 |---|---|
 | `unimplemented` | The adapter rejects the combination (a query-only engine in a load mode, an engine a benchmark does not register), or nothing shows that it works. |
-| `rendered` | Every query renders for the engine's SQL profile. Unit tests with fake connectors may exist. Nothing ran on the engine. |
-| `locally_tested` | Ran against a local engine (embedded, or a server in Docker) on small or empty data. Needs at least one `plan`, `load`, `execute` or `compare` check. |
+| `rendered` | Every query renders for the engine's SQL profile (a `render` check is required). Unit tests with fake connectors may exist. Nothing ran on the engine. An adapter that implements a mode nobody has run (Databricks SQL warehouse `load`) stays `unimplemented` with a note. |
+| `locally_tested` | Ran against a local engine (embedded, or a server in Docker) on small or empty data. Needs at least one `plan`, `load`, `execute` or `compare` check that checked at least one item. |
 | `live_qualified` | Ran against the real service or deployment. Needs executed queries (or loaded tables). Bundled evidence never claims it today; deployments attach it. |
 
 ### Evidence and checks
@@ -94,11 +94,17 @@ cells = lakebench_api.describe_compatibility(extra_evidence={
 - External cells are always labelled `source="external"`, whatever the input says.
 - External cells must name a registered engine and benchmark and one of the benchmark's
   workload modes, and keys must be unique; otherwise `ValueError` is raised.
-- The same validation applies as for bundled cells: counts must add up, and `locally_tested`/
-  `live_qualified` need engine checks.
+- A cell above `unimplemented` must not claim a load mode for an engine without
+  `supports_load`, or a benchmark whose `BENCHMARK_IMPL_REGISTRY` does not include the engine,
+  and each check's `total` must equal the benchmark's query count (table count for `load`).
+- The same validation applies as for bundled cells: dates are real `YYYY-MM-DD` dates, counts
+  must add up, states above `unimplemented` need at least one check, and `locally_tested`/
+  `live_qualified` need engine checks that checked something.
 - Bundled evidence is never modified; the next call without `extra_evidence` returns it unchanged.
 - Cells are returned only for registered engines and benchmarks. A third-party engine has no
-  cells until evidence is attached for it.
+  cells until evidence is attached for it. Bundled evidence describes the built-in specs only: an
+  adapter registered under a built-in ID with `replace=True` (or a replaced benchmark) gets no
+  bundled cells.
 
 The document layout is versioned by `format` (`lakebench.qualification/1`); readers ignore
 unknown keys inside cells. `CompatibilityCell.to_dict()` also emits the derived `failing_ids` and
@@ -107,10 +113,10 @@ unknown keys inside cells. `CompatibilityCell.to_dict()` also emits the derived 
 ## Current bundled matrix
 
 Bundled evidence lives in `src/lakebench_api/qualification/bundled.json` (113 cells: 20
-`locally_tested`, 45 `rendered`, 48 `unimplemented`, none `live_qualified`). Summary of the
+`locally_tested`, 42 `rendered`, 51 `unimplemented`, none `live_qualified`). Summary of the
 strongest check per cell, `query` and `load` modes (`power_test` is `rendered` wherever `query`
-is above `unimplemented`; `load_and_query` matches `load` except that DuckDB has
-`local execute` there):
+is above `unimplemented`; `load_and_query` is `unimplemented` for query-only adapters, DuckDB
+`local execute`, and Databricks SQL warehouse `rendered` because its queries render):
 
 | Engine | TPC-H | TPC-DS | ClickBench | dbOlympics |
 |---|---|---|---|---|
@@ -124,8 +130,8 @@ is above `unimplemented`; `load_and_query` matches `load` except that DuckDB has
 | `trino` | local: execute 22/22 (tiny), compare 10 of 22 | local: plan 93/103 | local: plan 34/43 | unimplemented |
 
 Load modes: `unimplemented` for every query-only adapter. DuckDB `load` is `locally_tested`
-(load phase of the upstream SF0.1 `load_and_query` run). Databricks SQL warehouse load is
-`rendered` only: the adapter implements it, but it was never run in this fork.
+(load phase of the upstream SF0.1 `load_and_query` run). Databricks SQL warehouse `load` is
+`unimplemented`: the adapter implements it, but it was never run in this fork.
 
 Sources: `docs/engines/{clickhouse,datafusion,trino,snowflake,e6data}/README.md`,
 `reports/coverage/duckdb.md`, `docs/benchmarks/dbolympics.md` and PRs #10, #12, #13, #15, #16,

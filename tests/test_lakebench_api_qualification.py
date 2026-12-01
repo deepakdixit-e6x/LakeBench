@@ -363,3 +363,95 @@ def test_unregistered_engines_drop_their_bundled_cells(cells):
     finally:
         api.register_engine(spec)
     assert api.describe_compatibility() == cells
+
+
+# --- Review regressions -----------------------------------------------------------------------
+
+
+def test_replaced_built_in_engine_does_not_inherit_bundled_evidence(cells):
+    builtin = api.registry.get_engine_spec("clickhouse")
+    replacement = dataclasses.replace(builtin, display_name="Another ClickHouse adapter")
+    api.register_engine(replacement, replace=True)
+    try:
+        assert not [cell for cell in api.describe_compatibility() if cell.engine_id == "clickhouse"]
+        # External evidence for the replacement is still accepted and returned.
+        external = _by_key(cells)[("tpch", "clickhouse", "query", "engine_native")]
+        assert _by_key(api.describe_compatibility([external]))[external.key].source == "external"
+    finally:
+        api.register_engine(builtin, replace=True)
+    assert api.describe_compatibility() == cells
+
+
+def test_replaced_built_in_benchmark_does_not_inherit_bundled_evidence(cells):
+    builtin = api.registry.get_benchmark_spec("clickbench")
+    api.register_benchmark(dataclasses.replace(builtin), replace=True)
+    try:
+        assert not [cell for cell in api.describe_compatibility() if cell.benchmark_id == "clickbench"]
+    finally:
+        api.register_benchmark(builtin, replace=True)
+    assert api.describe_compatibility() == cells
+
+
+@pytest.mark.parametrize("claimed", ["bundled", "vendor", None])
+def test_external_mappings_with_any_source_are_relabelled_external(claimed):
+    data = _live_e6data_tpch().to_dict()
+    data["source"] = claimed
+    for evidence in ([data], {"format": api.QUALIFICATION_FORMAT, "cells": [data]}):
+        assert _by_key(api.describe_compatibility(evidence))[_live_e6data_tpch().key].source == "external"
+
+
+def test_rendered_and_above_need_at_least_one_check():
+    with pytest.raises(ValueError, match="at least one check"):
+        api.CompatibilityCell("tpch", "databricks_sql_warehouse", "load", "engine_native", "rendered", _evidence())
+
+
+def test_dbsql_load_is_unimplemented_not_rendered(cells):
+    for benchmark_id in ("tpch", "tpcds", "clickbench"):
+        load = _cells_for(cells, benchmark_id, "databricks_sql_warehouse", "load")
+        assert [(cell.state, cell.storage_profile) for cell in load] == [("unimplemented", "any")]
+        assert "never run" in load[0].notes
+
+
+def test_locally_tested_needs_an_engine_check_that_checked_something():
+    evidence = _evidence(api.EvidenceCheck("render", 22, 22, 22), api.EvidenceCheck("plan", 22, 0, 0))
+    with pytest.raises(ValueError, match="at least one item"):
+        api.CompatibilityCell("tpch", "duckdb", "query", "local_delta", "locally_tested", evidence)
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"engine_id": "clickhouse", "workload_mode": "load"}, "does not support load modes"),
+        ({"engine_id": "clickhouse", "workload_mode": "load_and_query"}, "does not support load modes"),
+        ({"engine_id": "snowflake", "benchmark_id": "dbolympics"}, "not registered for benchmark"),
+    ],
+)
+def test_external_evidence_cannot_claim_combinations_the_adapter_rejects(change, message):
+    cell = dataclasses.replace(_live_e6data_tpch(), **change)
+    if cell.benchmark_id == "dbolympics":
+        cell = dataclasses.replace(cell, evidence=_evidence(api.EvidenceCheck("execute", 409, 409, 409)))
+    with pytest.raises(ValueError, match=message):
+        api.describe_compatibility([cell])
+    # Recording that the combination is unimplemented is allowed.
+    unimplemented = dataclasses.replace(cell, state="unimplemented", evidence=None)
+    assert _by_key(api.describe_compatibility([unimplemented]))[unimplemented.key].state == "unimplemented"
+
+
+@pytest.mark.parametrize(
+    "kind, total, change",
+    [
+        ("execute", 99, {}),
+        ("load", 22, {"engine_id": "duckdb", "workload_mode": "load", "storage_profile": "local_delta"}),
+    ],
+)
+def test_external_check_totals_must_match_the_benchmark(kind, total, change):
+    evidence = _evidence(api.EvidenceCheck(kind, total, total, total))
+    cell = dataclasses.replace(_live_e6data_tpch(), evidence=evidence, **change)
+    with pytest.raises(ValueError, match="check total"):
+        api.describe_compatibility([cell])
+
+
+@pytest.mark.parametrize("date", ["2026-02-30", "2026-12-02\n", "20261202", "2026-1-2", 20261202])
+def test_evidence_dates_must_be_real_iso_dates(date):
+    with pytest.raises(ValueError, match="YYYY-MM-DD"):
+        _evidence(api.EvidenceCheck("render", 22, 22, 22), date=date)

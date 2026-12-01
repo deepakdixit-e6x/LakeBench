@@ -112,22 +112,13 @@
     {
       "benchmark_id": "clickbench",
       "engine_id": "databricks_sql_warehouse",
-      "evidence": {
-        "checks": [],
-        "date": "2026-12-02",
-        "environment": "adapter declares SUPPORTS_LOAD = True; no engine",
-        "lakebench_commit": "cd11247",
-        "lakebench_version": "2.2.0+e6.1",
-        "notes": "Load is implemented by the upstream adapter but was never run in this fork; no load evidence exists. Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
-        "references": [],
-        "scale": null
-      },
+      "evidence": null,
       "failing_ids": [],
       "full_suite": false,
-      "notes": "",
+      "notes": "The adapter implements load (SUPPORTS_LOAD = True), but it was never run in this fork: no load evidence exists.",
       "source": "bundled",
-      "state": "rendered",
-      "storage_profile": "engine_native",
+      "state": "unimplemented",
+      "storage_profile": "any",
       "workload_mode": "load"
     },
     {
@@ -149,7 +140,7 @@
         "environment": "SQLGlot 30.18.0 rendering only; no engine",
         "lakebench_commit": "cd11247",
         "lakebench_version": "2.2.0+e6.1",
-        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "notes": "Queries render; the load phase never ran. Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
         "references": [
           "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
         ],
@@ -1341,22 +1332,13 @@
     {
       "benchmark_id": "tpcds",
       "engine_id": "databricks_sql_warehouse",
-      "evidence": {
-        "checks": [],
-        "date": "2026-12-02",
-        "environment": "adapter declares SUPPORTS_LOAD = True; no engine",
-        "lakebench_commit": "cd11247",
-        "lakebench_version": "2.2.0+e6.1",
-        "notes": "Load is implemented by the upstream adapter but was never run in this fork; no load evidence exists. Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
-        "references": [],
-        "scale": null
-      },
+      "evidence": null,
       "failing_ids": [],
       "full_suite": false,
-      "notes": "",
+      "notes": "The adapter implements load (SUPPORTS_LOAD = True), but it was never run in this fork: no load evidence exists.",
       "source": "bundled",
-      "state": "rendered",
-      "storage_profile": "engine_native",
+      "state": "unimplemented",
+      "storage_profile": "any",
       "workload_mode": "load"
     },
     {
@@ -1378,7 +1360,7 @@
         "environment": "SQLGlot 30.18.0 rendering only; no engine",
         "lakebench_commit": "cd11247",
         "lakebench_version": "2.2.0+e6.1",
-        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "notes": "Queries render; the load phase never ran. Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
         "references": [
           "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
         ],
@@ -2250,22 +2232,13 @@
     {
       "benchmark_id": "tpch",
       "engine_id": "databricks_sql_warehouse",
-      "evidence": {
-        "checks": [],
-        "date": "2026-12-02",
-        "environment": "adapter declares SUPPORTS_LOAD = True; no engine",
-        "lakebench_commit": "cd11247",
-        "lakebench_version": "2.2.0+e6.1",
-        "notes": "Load is implemented by the upstream adapter but was never run in this fork; no load evidence exists. Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
-        "references": [],
-        "scale": null
-      },
+      "evidence": null,
       "failing_ids": [],
       "full_suite": false,
-      "notes": "",
+      "notes": "The adapter implements load (SUPPORTS_LOAD = True), but it was never run in this fork: no load evidence exists.",
       "source": "bundled",
-      "state": "rendered",
-      "storage_profile": "engine_native",
+      "state": "unimplemented",
+      "storage_profile": "any",
       "workload_mode": "load"
     },
     {
@@ -2287,7 +2260,7 @@
         "environment": "SQLGlot 30.18.0 rendering only; no engine",
         "lakebench_commit": "cd11247",
         "lakebench_version": "2.2.0+e6.1",
-        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "notes": "Queries render; the load phase never ran. Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
         "references": [
           "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
         ],

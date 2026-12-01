@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Mapping
 
 from .descriptors import DESCRIPTOR_VERSION, _check_version, _known, _Serializable
-from .qualification import EVIDENCE_STATES, EvidenceState, state_rank
+from .qualification import EVIDENCE_STATES, EvidenceState, is_iso_date, state_rank
 
 if TYPE_CHECKING:
     from .config_schema import ConfigSchema
@@ -101,6 +101,12 @@ class CatalogEvidence(_Serializable):
     #: The schema the engine sees was read back and checked.
     engine_visible_schema_observed: bool = False
     references: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not is_iso_date(self.date):
+            raise ValueError(f"Catalog evidence date must be YYYY-MM-DD, got {self.date!r}.")
+        if not self.environment:
+            raise ValueError("Catalog evidence needs an environment.")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CatalogEvidence:
@@ -310,6 +316,12 @@ class CatalogDescriptor(_Serializable):
         """Some registered engine supports at least one operation through this provider."""
         return any(binding.support.state != "unimplemented" for binding in self.engines)
 
+    def to_dict(self) -> dict[str, Any]:
+        data = super().to_dict()
+        # Derived; ignored by from_dict.
+        data["implemented"] = self.implemented
+        return data
+
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CatalogDescriptor:
         _check_version(data)
@@ -325,18 +337,24 @@ def describe_catalog_providers(
     """Known providers (plus any provider an engine declares that this version does not know), sorted by ID."""
     providers = {provider.provider_id: provider for provider in KNOWN_PROVIDERS}
     bindings: dict[str, list[CatalogEngineBinding]] = {provider_id: [] for provider_id in providers}
+    unknown_protocols: dict[str, set[str]] = {}
     for engine_id in sorted(engine_catalogs):
         for support in engine_catalogs[engine_id]:
             if support.provider_id not in providers:
-                providers[support.provider_id] = CatalogProvider(
-                    support.provider_id,
-                    support.provider_id,
-                    "unknown",
-                    support.protocol,
-                    "Declared by a registered engine; not a provider known to this LakeBench version.",
-                )
-                bindings[support.provider_id] = []
-            bindings[support.provider_id].append(CatalogEngineBinding(engine_id, support))
+                unknown_protocols.setdefault(support.provider_id, set()).add(support.protocol)
+            bindings.setdefault(support.provider_id, []).append(CatalogEngineBinding(engine_id, support))
+    for provider_id, protocols in unknown_protocols.items():
+        description = "Declared by a registered engine; not a provider known to this LakeBench version."
+        if len(protocols) > 1:
+            # Engines disagree on what this provider speaks: report it rather than pick one.
+            description += f" Engines declare conflicting protocols: {', '.join(sorted(protocols))}."
+        providers[provider_id] = CatalogProvider(
+            provider_id,
+            provider_id,
+            "unknown",
+            " | ".join(sorted(protocols)) if len(protocols) > 1 else next(iter(protocols)),
+            description,
+        )
     return [
         CatalogDescriptor(
             provider_id=provider.provider_id,

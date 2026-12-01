@@ -147,7 +147,7 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
   Snowflake account; tested with a fake connector. `lakebench_api` spec `snowflake`.
 - 2026-12-02: 7.1 and 6.4 in review on `feature/qualification-catalogs`:
   `describe_compatibility(extra_evidence)` over a bundled `lakebench.qualification/1` matrix (113
-  cells: 20 locally tested, 45 rendered, 48 unimplemented, none live-qualified) with external
+  cells: 20 locally tested, 42 rendered, 51 unimplemented, none live-qualified) with external
   evidence attach; `describe_catalogs()` and per-engine catalog support (engine-native read,
   DuckDB/DataFusion session path registration, DuckDB/DBSQL writes; UC OSS, managed UC, Iceberg
   REST, Hive Metastore and Glue known but unimplemented). See `docs/qualification.md`.

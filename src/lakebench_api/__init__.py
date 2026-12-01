@@ -49,6 +49,8 @@ from .registry import (  # noqa: E402
     engine_specs,
     get_benchmark_spec,
     get_engine_spec,
+    is_builtin_benchmark_spec,
+    is_builtin_engine_spec,
     load_object,
     register_benchmark,
     register_engine,
@@ -126,28 +128,68 @@ def describe_compatibility(extra_evidence: Mapping[str, Any] | Iterable[Any] | N
     document mapping, or an iterable of `CompatibilityCell` objects or cell mappings. An
     external cell replaces the bundled cell with the same key and is labelled ``external``;
     cells for other keys are added. External cells must name a registered engine and
-    benchmark and one of the benchmark's workload modes. Only cells for registered engines
-    and benchmarks are returned.
+    benchmark and one of the benchmark's workload modes; a cell above ``unimplemented`` must
+    not claim a mode or benchmark the adapter rejects, and its check totals must match the
+    benchmark's query (or, for ``load``, table) count.
+
+    Bundled evidence describes the built-in specs only: it is returned for an ID only while
+    the built-in spec is registered, not after `register_engine(..., replace=True)` (or
+    `register_benchmark`) put another adapter under that ID.
     """
     external = external_cells(extra_evidence)
-    engine_ids = {spec.engine_id for spec in engine_specs()}
+    engines = {spec.engine_id: spec for spec in engine_specs()}
     benchmarks = {spec.benchmark_id: spec for spec in benchmark_specs()}
-    modes: dict[str, tuple[str, ...]] = {}
+    benchmark_classes: dict[str, Any] = {}
     for cell in external:
-        if cell.engine_id not in engine_ids:
+        if cell.engine_id not in engines:
             raise ValueError(f"External evidence names unknown engine {cell.engine_id!r}.")
         if cell.benchmark_id not in benchmarks:
             raise ValueError(f"External evidence names unknown benchmark {cell.benchmark_id!r}.")
-        if cell.benchmark_id not in modes:
-            benchmark_class = load_object(benchmarks[cell.benchmark_id].benchmark_class_path)
-            modes[cell.benchmark_id] = tuple(benchmark_class.MODE_REGISTRY)
-        if cell.workload_mode not in modes[cell.benchmark_id]:
-            raise ValueError(
-                f"External evidence names workload mode {cell.workload_mode!r}, which benchmark "
-                f"{cell.benchmark_id!r} does not have; expected one of {modes[cell.benchmark_id]}."
-            )
-    bundled = [cell for cell in bundled_cells() if cell.engine_id in engine_ids and cell.benchmark_id in benchmarks]
+        if cell.benchmark_id not in benchmark_classes:
+            benchmark_classes[cell.benchmark_id] = load_object(benchmarks[cell.benchmark_id].benchmark_class_path)
+        _check_external_cell(cell, engines[cell.engine_id], benchmark_classes[cell.benchmark_id])
+    bundled = [
+        cell
+        for cell in bundled_cells()
+        if cell.engine_id in engines
+        and cell.benchmark_id in benchmarks
+        and is_builtin_engine_spec(engines[cell.engine_id])
+        and is_builtin_benchmark_spec(benchmarks[cell.benchmark_id])
+    ]
     return merge(bundled, external)
+
+
+def _check_external_cell(cell: CompatibilityCell, spec: EngineSpec, benchmark_class: type) -> None:
+    label = "/".join(cell.key)
+    modes = tuple(benchmark_class.MODE_REGISTRY)
+    if cell.workload_mode not in modes:
+        raise ValueError(
+            f"External evidence {label} names workload mode {cell.workload_mode!r}, which benchmark "
+            f"{cell.benchmark_id!r} does not have; expected one of {modes}."
+        )
+    if cell.state == "unimplemented":
+        return
+    if cell.workload_mode in ("load", "load_and_query") and not spec.capabilities.supports_load:
+        raise ValueError(f"External evidence {label}: engine {cell.engine_id!r} does not support load modes.")
+    try:
+        engine_class = load_object(spec.engine_class_path)
+    except ImportError:
+        # A third-party adapter module that imports its SDK at top level: cannot check here.
+        engine_class = None
+    registry = getattr(benchmark_class, "BENCHMARK_IMPL_REGISTRY", None)
+    if engine_class is not None and registry is not None and engine_class not in registry:
+        raise ValueError(
+            f"External evidence {label}: engine {cell.engine_id!r} is not registered for benchmark "
+            f"{cell.benchmark_id!r}."
+        )
+    for check in cell.evidence.checks if cell.evidence else ():
+        expected = len(benchmark_class.TABLE_REGISTRY if check.kind == "load" else benchmark_class.QUERY_REGISTRY)
+        if check.total != expected:
+            unit = "tables" if check.kind == "load" else "queries"
+            raise ValueError(
+                f"External evidence {label}: {check.kind} check total {check.total} does not match the "
+                f"benchmark's {expected} {unit}."
+            )
 
 
 def validate_engine_config(engine_id: str, config: Mapping[str, Any]) -> None:

@@ -350,3 +350,13 @@ registering them later needs only a spec module.
    `()`, read compatibly from older descriptors; `EngineSpec.catalogs` defaults to `()` so
    existing third-party specs keep working. `_Serializable.to_json()` now serializes through
    `to_dict()` so derived keys (cell `failing_ids`, `full_suite`) appear in both.
+8. **Review follow-ups (PR #20)**: bundled cells are returned only while the built-in spec object
+   is registered for that engine/benchmark ID (a `replace=True` adapter does not inherit them).
+   External input is relabelled `external` before validation, whatever `source` it carries.
+   States above `unimplemented` need at least one check, and engine checks must have checked at
+   least one item; Databricks SQL warehouse `load` is therefore `unimplemented` with a note.
+   External cells cannot claim load modes without `supports_load`, benchmarks that do not
+   register the engine, or check totals that differ from the benchmark's counts. Dates must be
+   real `YYYY-MM-DD` dates. An engine spec may list each catalog provider once; unknown providers
+   declared with conflicting protocols are reported with all of them. `CatalogDescriptor.to_dict()`
+   includes the derived `implemented`.

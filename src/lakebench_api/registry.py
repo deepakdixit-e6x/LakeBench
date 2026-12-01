@@ -45,6 +45,12 @@ class EngineSpec:
     #: Catalog providers the adapter can use (task 6.4). Empty: none declared.
     catalogs: tuple[EngineCatalogSupport, ...] = ()
 
+    def __post_init__(self) -> None:
+        providers = [support.provider_id for support in self.catalogs]
+        duplicates = sorted({provider for provider in providers if providers.count(provider) > 1})
+        if duplicates:
+            raise ValueError(f"Engine '{self.engine_id}' declares catalog providers more than once: {duplicates}")
+
     @property
     def config_schema_id(self) -> str:
         return f"lakebench:engine/{self.engine_id}/config/{self.config.schema_version}"
@@ -84,6 +90,20 @@ def _load_builtins() -> None:
         for spec in benchmark_list:
             _benchmarks.setdefault(spec.benchmark_id, spec)
         _builtins_loaded = True
+
+
+def is_builtin_engine_spec(spec: EngineSpec) -> bool:
+    """Whether ``spec`` is the spec this LakeBench build ships for its ID (not a replacement)."""
+    from . import engines
+
+    return any(importlib.import_module(name).SPEC is spec for name in engines.BUILTIN_SPEC_MODULES)
+
+
+def is_builtin_benchmark_spec(spec: BenchmarkSpec) -> bool:
+    """Whether ``spec`` is the spec this LakeBench build ships for its ID (not a replacement)."""
+    from . import benchmarks
+
+    return any(importlib.import_module(name).SPEC is spec for name in benchmarks.BUILTIN_SPEC_MODULES)
 
 
 def _register(table: dict, key: str, spec: Any, replace: bool, kind: str) -> None:

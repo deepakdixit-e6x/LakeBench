@@ -25,6 +25,7 @@ recorded check covered every query without a failure (T-09).
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import importlib.resources
 import json
 import re
@@ -56,7 +57,18 @@ EvidenceSource = Literal["bundled", "external"]
 #: adapter rejects).
 ANY_STORAGE = "any"
 
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def is_iso_date(value: Any) -> bool:
+    """A real calendar date written exactly as YYYY-MM-DD (no trailing characters)."""
+    if not isinstance(value, str) or not _DATE.fullmatch(value):
+        return False
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
 
 
 def state_rank(state: str) -> int:
@@ -129,7 +141,7 @@ class Evidence(_Serializable):
     references: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not isinstance(self.date, str) or not _DATE.match(self.date):
+        if not is_iso_date(self.date):
             raise ValueError(f"Evidence date must be YYYY-MM-DD, got {self.date!r}.")
         if not self.environment:
             raise ValueError("Evidence needs an environment.")
@@ -176,14 +188,14 @@ class CompatibilityCell(_Serializable):
             raise ValueError(f"source must be 'bundled' or 'external', got {self.source!r}.")
         if rank == 0:
             return
-        if self.evidence is None:
-            raise ValueError(f"{self._label()}: state {self.state!r} needs evidence.")
+        if self.evidence is None or not self.evidence.checks:
+            raise ValueError(f"{self._label()}: state {self.state!r} needs evidence with at least one check.")
         if rank >= state_rank("locally_tested") and not any(
-            check.kind in ENGINE_CHECK_KINDS for check in self.evidence.checks
+            check.kind in ENGINE_CHECK_KINDS and check.checked > 0 for check in self.evidence.checks
         ):
             raise ValueError(
                 f"{self._label()}: state {self.state!r} needs a plan, load, execute or compare check "
-                "from a running engine."
+                "from a running engine that checked at least one item."
             )
         if self.state == "live_qualified" and not any(
             check.kind in ("load", "execute", "compare") and check.checked > 0 for check in self.evidence.checks
@@ -237,11 +249,16 @@ def parse_document(data: Mapping[str, Any], *, source: EvidenceSource) -> tuple[
     if not isinstance(data, Mapping) or data.get("format") != QUALIFICATION_FORMAT:
         found = data.get("format") if isinstance(data, Mapping) else type(data).__name__
         raise ValueError(f"Unsupported qualification format {found!r}; expected {QUALIFICATION_FORMAT!r}.")
-    cells = tuple(
-        dataclasses.replace(CompatibilityCell.from_dict(item), source=source) for item in data.get("cells", ())
-    )
+    cells = tuple(_cell_from_mapping(item, source) for item in data.get("cells", ()))
     _check_unique(cells)
     return cells
+
+
+def _cell_from_mapping(item: Any, source: EvidenceSource) -> CompatibilityCell:
+    if not isinstance(item, Mapping):
+        raise TypeError(f"Unsupported evidence item {type(item).__name__}; expected a cell mapping.")
+    # The reader decides the source; whatever the input says is replaced before validation.
+    return CompatibilityCell.from_dict({**item, "source": source})
 
 
 def to_document(cells: Iterable[CompatibilityCell]) -> dict[str, Any]:
@@ -287,7 +304,7 @@ def external_cells(extra_evidence: Any) -> tuple[CompatibilityCell, ...]:
         if isinstance(item, CompatibilityCell):
             cell = item
         elif isinstance(item, Mapping):
-            cell = CompatibilityCell.from_dict(item)
+            cell = _cell_from_mapping(item, "external")
         else:
             raise TypeError(f"Unsupported evidence item {type(item).__name__}; expected CompatibilityCell or mapping.")
         cells.append(dataclasses.replace(cell, source="external"))

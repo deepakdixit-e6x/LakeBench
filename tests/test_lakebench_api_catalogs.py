@@ -238,3 +238,44 @@ def test_catalog_descriptors_round_trip(providers, engines):
         # Descriptors written before catalogs existed still read.
         del data["catalogs"]
         assert api.EngineDescriptor.from_dict(data).catalogs == ()
+
+
+# --- Review regressions -----------------------------------------------------------------------
+
+
+def test_duplicate_providers_in_one_engine_spec_are_rejected():
+    base = api.registry.get_engine_spec("duckdb")
+    with pytest.raises(ValueError, match="more than once"):
+        dataclasses.replace(base, engine_id="fixture_dup", catalogs=(base.catalogs[0], base.catalogs[0]))
+
+
+def test_conflicting_protocols_for_an_unknown_provider_are_flagged():
+    base = api.registry.get_engine_spec("duckdb")
+    first = dataclasses.replace(base.catalogs[0], provider_id="nessie", protocol="nessie_rest")
+    second = dataclasses.replace(base.catalogs[0], provider_id="nessie", protocol="iceberg_rest")
+    specs = [
+        dataclasses.replace(base, engine_id="fixture_nessie_a", catalogs=(first,)),
+        dataclasses.replace(base, engine_id="fixture_nessie_b", catalogs=(second,)),
+    ]
+    for spec in specs:
+        api.register_engine(spec)
+    try:
+        nessie = {d.provider_id: d for d in api.describe_catalogs()}["nessie"]
+        assert nessie.kind == "unknown"
+        assert nessie.protocol == "iceberg_rest | nessie_rest"
+        assert "conflicting protocols" in nessie.description
+    finally:
+        for spec in specs:
+            api.unregister_engine(spec.engine_id)
+
+
+@pytest.mark.parametrize("date", ["2026-02-30", "2026-12-02\n", "20261202", "yesterday"])
+def test_catalog_evidence_dates_must_be_real_iso_dates(date):
+    with pytest.raises(ValueError, match="YYYY-MM-DD"):
+        api.CatalogEvidence(date=date, environment="mock")
+
+
+def test_catalog_descriptor_dict_includes_implemented(providers):
+    assert providers["engine_native"].to_dict()["implemented"] is True
+    assert providers["unity_catalog_oss"].to_dict()["implemented"] is False
+    assert json.loads(providers["storage_path"].to_json())["implemented"] is True
