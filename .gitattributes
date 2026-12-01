@@ -4,3 +4,7 @@
 src/lakebench/benchmarks/**/resources/queries/**/*.sql text eol=lf
 src/lakebench/benchmarks/**/resources/queries/**/*.json text eol=lf
 src/lakebench/benchmarks/**/resources/ddl/**/*.sql text eol=lf
+src/lakebench/benchmarks/dbolympics/resources/** text eol=lf
+src/lakebench/benchmarks/dbolympics/resources/references/*.zip -text
+# Preserve upstream SQL whitespace byte-for-byte for the provenance hashes.
+src/lakebench/benchmarks/dbolympics/resources/workload/queries/*.sql whitespace=-blank-at-eol

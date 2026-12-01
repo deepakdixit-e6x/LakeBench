@@ -7,6 +7,28 @@ to these components.
 
 ---
 
+## dbOlympics
+
+- **Project:** dbOlympics — realistic multi-tenant commerce benchmark
+- **Upstream:** https://github.com/dbolympics/dbolympics
+- **Pinned commit:** `0526939d825d3d613318ec33a63d9aed7423ce07`
+- **License:** MIT for code, queries, reference results and generated data.
+  The original copyright/license text is preserved in
+  `src/lakebench/benchmarks/dbolympics/resources/LICENSE`.
+- **Schema:** derived upstream from heron under Apache-2.0. The imported schema
+  includes `schema/LICENSE-heron`, `schema/NOTICE-heron` and `schema/README.md`
+  describing upstream changes, beneath the same resource directory.
+
+LakeBench redistributes the pinned query templates, schema, renderer/checker
+source and supporting documentation, and losslessly compressed reference results.
+`resources/source_manifest.json` records hashes and provenance. Original query
+and schema files are unmodified. LakeBench's Python template expansion, SQLGlot
+rendering, e6data compatibility rules and value checker adapt these resources at
+runtime; they do not alter the canonical copies. The Rust generator executable
+and upstream container benchmark runner are not bundled.
+
+---
+
 ## ClickBench
 
 - **Project:** ClickBench — a Benchmark For Analytical Databases

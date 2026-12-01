@@ -2,6 +2,8 @@
 
 Use the synchronous [e6data Python connector](https://github.com/e6data/e6data-python-connector)
 to run TPC-H, TPC-DS, and ClickBench queries against existing catalog tables.
+The [dbOlympics snapshot benchmark](../../benchmarks/dbolympics.md) is also
+available, with a separate data preparation flow and `run_e6data_dbolympics.py` runner.
 The adapter pins connector 2.3.15, matching the API used during implementation.
 
 ```bash
