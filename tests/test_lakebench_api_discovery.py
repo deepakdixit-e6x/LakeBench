@@ -18,6 +18,7 @@ SDK_MODULES = (
     "pandas",
     "requests",
     "jsonschema",
+    "trino",
 )
 
 # Runs in a fresh interpreter so modules imported by other tests cannot hide an import.
@@ -84,6 +85,8 @@ def test_discovery_without_optional_sdks():
         "datafusion": False,
         "duckdb": False,
         "e6data": False,
+        "starburst_galaxy": False,
+        "trino": False,
     }
     assert result["available"] == []
     assert result["benchmarks"] == ["clickbench", "dbolympics", "tpcds", "tpch"]
@@ -93,7 +96,14 @@ def test_discovery_without_optional_sdks():
 
 def test_discovery_does_not_import_installed_sdks():
     result = _discover(block=False)
-    assert sorted(result["engines"]) == ["databricks_sql_warehouse", "datafusion", "duckdb", "e6data"]
+    assert sorted(result["engines"]) == [
+        "databricks_sql_warehouse",
+        "datafusion",
+        "duckdb",
+        "e6data",
+        "starburst_galaxy",
+        "trino",
+    ]
     assert result["loaded_sdks"] == []
 
 
@@ -119,7 +129,14 @@ def test_submodule_lookup_does_not_import_parent_package(tmp_path, monkeypatch):
 
 def test_engine_descriptors_are_sorted_and_versioned():
     descriptors = api.describe_engines()
-    assert [d.engine_id for d in descriptors] == ["databricks_sql_warehouse", "datafusion", "duckdb", "e6data"]
+    assert [d.engine_id for d in descriptors] == [
+        "databricks_sql_warehouse",
+        "datafusion",
+        "duckdb",
+        "e6data",
+        "starburst_galaxy",
+        "trino",
+    ]
     for descriptor in descriptors:
         assert descriptor.descriptor_version == 1
         assert descriptor.spec_version == 1
