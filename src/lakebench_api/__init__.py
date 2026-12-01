@@ -13,6 +13,7 @@ if sys.version_info < (3, 10):  # pragma: no cover - exercised only on old inter
 from typing import Any, Mapping  # noqa: E402
 
 from .config_schema import AuthAlternative, ConfigError, ConfigField, ConfigIssue, ConfigSchema  # noqa: E402
+from .datasets import describe_dataset_checks  # noqa: E402
 from .descriptors import (  # noqa: E402
     DESCRIPTOR_VERSION,
     BenchmarkDescriptor,
@@ -54,6 +55,7 @@ __all__ = [
     "create_benchmark",
     "create_engine",
     "describe_benchmarks",
+    "describe_dataset_checks",
     "describe_engines",
     "register_benchmark",
     "register_engine",
