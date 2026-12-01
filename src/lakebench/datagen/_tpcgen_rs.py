@@ -172,6 +172,48 @@ class _TpcgenRsDataGenerator:
         if missing_outputs:
             raise RuntimeError("tpcgen-cli did not create expected files: " + ", ".join(missing_outputs))
 
+    def dataset_manifest(self, include_row_counts: bool = True):
+        """
+        Describes this generator's dataset as a `lakebench.dataset.DatasetManifest`.
+
+        Read-only: lists the table files present under the target folder (call after
+        `run()`), reads Parquet footer row counts when ``include_row_counts``, and writes
+        nothing. Use `lakebench.dataset.write_manifest` to persist it.
+        """
+        from ..dataset.manifest import GeneratorInfo, build_manifest
+
+        provenance = dict(self.cli.provenance)
+        arguments = list(self.COMMAND_ARGUMENTS)
+        identity_parameters = {
+            arguments[index].lstrip("-"): arguments[index + 1] for index in range(0, len(arguments) - 1, 2)
+        }
+        parameters = {"num_threads": self.num_threads, "parts": dict(sorted(self.parts_by_table.items()))}
+        if self.output_format == "parquet":
+            parameters.update(
+                compression=self.compression,
+                target_row_group_size_mb=self.target_row_group_size_mb,
+                compression_factors=dict(sorted(self.compression_factors_by_table.items())),
+            )
+        generator = GeneratorInfo(
+            name=provenance.get("binary_name", "tpcgen-cli"),
+            version=provenance.get("cli_version"),
+            executable_sha256=self.cli.binary_sha256,
+            source=provenance.get("repository"),
+            source_revision=provenance.get("commit"),
+            source_revision_verified=True if provenance.get("commit") else None,
+            identity_parameters=identity_parameters,
+            parameters=parameters,
+        )
+        return build_manifest(
+            self.BENCHMARK_NAME,
+            str(self.target_folder),
+            generation_scale=self.scale_factor,
+            format=self.output_format,
+            generator=generator,
+            tables=self.table_list,
+            include_row_counts=include_row_counts,
+        )
+
     def _prepare_target(self) -> None:
         self.target_folder.mkdir(parents=True, exist_ok=True)
         for table_name in self.table_list:

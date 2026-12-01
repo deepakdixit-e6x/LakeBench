@@ -60,6 +60,14 @@ class TPCH(_LoadAndQuery):
     save_results : bool
         Whether to save the benchmark results. Results can also be accessed via the `self.results`
         attribute after running the benchmark.
+    query_scale_mode : {"strict", "allow_fallback"}, optional
+        How to pick the query substitution scale for ``scale_factor`` (see
+        ``lakebench.dataset.resolve_query_scale``). ``"strict"`` raises
+        ``ScaleMismatchError`` unless a query set is pinned at ``scale_factor``;
+        ``"allow_fallback"`` uses the fallback set and records it. Omitted: legacy
+        behaviour (fallback with a warning, not recorded).
+    dataset_manifest_id : str, optional
+        ``DatasetManifest.manifest_id`` of the queried data, recorded on runner attempts.
 
     Methods
     -------
@@ -220,11 +228,16 @@ class TPCH(_LoadAndQuery):
     }
 
     def _configure_query_resources(self) -> None:
-        query_scale_factor = (
-            self.scale_factor
-            if self.scale_factor in self.QUERY_SET_SCALE_FACTORS
-            else self.QUERY_SET_FALLBACK_SCALE_FACTOR
-        )
+        resolution = self.query_scale_resolution
+        if resolution is not None:
+            # An explicit query_scale_mode was resolved (and recorded) by the constructor.
+            query_scale_factor = resolution.query_scale
+        else:
+            query_scale_factor = (
+                self.scale_factor
+                if self.scale_factor in self.QUERY_SET_SCALE_FACTORS
+                else self.QUERY_SET_FALLBACK_SCALE_FACTOR
+            )
         scale_matches = self.scale_factor == query_scale_factor
         self.query_scale_factor = query_scale_factor
         self.engine.extended_engine_metadata.update(
@@ -237,6 +250,8 @@ class TPCH(_LoadAndQuery):
                 "query_set_normalizer_version": NORMALIZER_VERSION,
             }
         )
+        if resolution is not None:
+            self.engine.extended_engine_metadata["query_set_scale_mode"] = resolution.mode
         if not scale_matches:
             logger.warning(
                 "TPC-H scale factor %s does not have a matching TPC-H %s query set. "

@@ -22,6 +22,7 @@ from .catalogs import (  # noqa: E402
     describe_catalog_providers,
 )
 from .config_schema import AuthAlternative, ConfigError, ConfigField, ConfigIssue, ConfigSchema  # noqa: E402
+from .datasets import describe_dataset_checks  # noqa: E402
 from .descriptors import (  # noqa: E402
     DESCRIPTOR_VERSION,
     BenchmarkDescriptor,
@@ -87,6 +88,7 @@ __all__ = [
     "describe_benchmarks",
     "describe_catalogs",
     "describe_compatibility",
+    "describe_dataset_checks",
     "describe_engines",
     "register_benchmark",
     "register_engine",

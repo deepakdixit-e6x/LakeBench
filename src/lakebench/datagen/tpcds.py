@@ -109,3 +109,7 @@ class TPCDSDataGenerator:
 
     def run(self) -> None:
         self._generator.run()
+
+    def dataset_manifest(self, include_row_counts: bool = True):
+        """Describes the generated dataset as a `lakebench.dataset.DatasetManifest` (read-only)."""
+        return self._generator.dataset_manifest(include_row_counts=include_row_counts)

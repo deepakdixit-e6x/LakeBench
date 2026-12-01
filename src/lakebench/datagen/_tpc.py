@@ -119,3 +119,28 @@ class _TPCDataGenerator:
                 con.execute(f"DROP TABLE {table}")
 
                 self.fs.rm(sample_file)
+
+    def dataset_manifest(self, include_row_counts: bool = True):
+        """Describes the generated dataset as a `lakebench.dataset.DatasetManifest` (read-only)."""
+        from ..dataset.manifest import GeneratorInfo, build_manifest
+
+        try:
+            import duckdb
+
+            version = duckdb.__version__
+        except ImportError:  # pragma: no cover - the generator requires duckdb to run
+            version = None
+        generator = GeneratorInfo(
+            name=f"duckdb-{self.GEN_UTIL}",
+            version=version,
+            source=f"duckdb {self.GEN_TYPE} extension",
+            parameters={"target_row_group_size_mb": self.target_row_group_size_mb},
+        )
+        return build_manifest(
+            self.GEN_TYPE,
+            self.target_folder_uri,
+            generation_scale=self.scale_factor,
+            format="parquet",
+            generator=generator,
+            include_row_counts=include_row_counts,
+        )

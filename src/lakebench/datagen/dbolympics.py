@@ -73,6 +73,24 @@ class DBOlympicsDataGenerator:
         )
         return manifest
 
+    def dataset_manifest(self, include_row_counts: bool = True):
+        """
+        Maps ``lakebench_generation.json`` written by `run()` to a `lakebench.dataset.DatasetManifest`.
+
+        Read-only: lists the period files present and reads Parquet footer row counts
+        when ``include_row_counts``.
+        """
+        from ..dataset.manifest import manifest_from_dbolympics_generation
+
+        generation = self.target_folder_uri / "lakebench_generation.json"
+        if not generation.is_file():
+            raise FileNotFoundError(f"{generation} does not exist; run() the generator first.")
+        return manifest_from_dbolympics_generation(
+            json.loads(generation.read_text(encoding="utf-8")),
+            str(self.target_folder_uri),
+            include_row_counts=include_row_counts,
+        )
+
 
 def _arrow_type(kind):
     import pyarrow as pa
