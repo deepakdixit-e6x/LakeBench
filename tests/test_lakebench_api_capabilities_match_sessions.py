@@ -14,6 +14,15 @@ def _session_info(engine_id):
         return _e6_engine(FakeE6Cursor()).open_session().session_info
     if engine_id == "databricks_sql_warehouse":
         return _dbsql_engine([FakeDbsqlCursor()]).open_session().session_info
+    if engine_id in ("trino", "starburst_galaxy"):
+        from lakebench.engines.trino import StarburstGalaxy, Trino
+        from tests.test_trino_engine import _engine
+
+        session = _engine(cls=Trino if engine_id == "trino" else StarburstGalaxy).open_session()
+        info = session.session_info
+        session.close()
+        assert info.engine_id == engine_id  # each profile reports its own identity
+        return info
     if engine_id == "clickhouse":
         from tests.test_clickhouse_engine import FakeClient, _engine
 
@@ -36,7 +45,10 @@ def _session_info(engine_id):
     return engine.open_session().session_info
 
 
-@pytest.mark.parametrize("engine_id", ["e6data", "databricks_sql_warehouse", "duckdb", "datafusion", "clickhouse"])
+@pytest.mark.parametrize(
+    "engine_id",
+    ["e6data", "databricks_sql_warehouse", "duckdb", "datafusion", "clickhouse", "trino", "starburst_galaxy"],
+)
 def test_declared_capabilities_match_session_info(engine_id):
     from lakebench_api import describe_engines
 
@@ -44,3 +56,4 @@ def test_declared_capabilities_match_session_info(engine_id):
     info = _session_info(engine_id)
     assert descriptor.capabilities.native_query_handle == info.native_query_handle
     assert descriptor.capabilities.cancellation == info.cancellation
+    assert descriptor.flavor == info.engine_flavor

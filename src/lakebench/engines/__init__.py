@@ -14,3 +14,4 @@ from .polars import Polars
 from .sail import Sail
 from .spark import Spark
 from .synapse_spark import SynapseSpark
+from .trino import StarburstGalaxy, Trino
