@@ -385,3 +385,129 @@ def test_lakebench_api_spec_matches_the_session(pa, tmp_path):
     assert spec.capabilities.native_query_handle == info.native_query_handle
     assert set(spec.capabilities.table_formats) == {"delta", "parquet"}
     assert spec.capabilities.supports_load is DataFusion.SUPPORTS_LOAD
+
+
+# -- review fixes (PR #13) -------------------------------------------------------------------
+
+
+def test_session_rejects_runtime_settings_and_keeps_the_memory_pool(pa, tmp_path):
+    engine = _lineitem_engine(pa, tmp_path, memory_limit="256M")
+    for name in ("datafusion.runtime.memory_limit", "datafusion.runtime.temp_directory"):
+        with pytest.raises(ExecutionError, match="runtime settings") as error:
+            engine.open_session({name: "1G"})
+        assert error.value.category == "client"
+    assert engine.effective_settings()["datafusion.runtime.memory_limit"] == "256M"
+    engine.open_session().close()  # the refused sessions did not stay registered
+
+
+@pytest.mark.parametrize("uri", ["C:\\data\\tpch", "C:/data/tpch", "D:\\"])
+def test_windows_drive_paths_are_local(uri):
+    from lakebench.engines.datafusion import _local_path
+
+    assert _local_path(uri) == uri.replace("\\", "/")
+
+
+def test_local_path_resolution():
+    from lakebench.engines.datafusion import _local_path
+
+    assert _local_path("/abs/path") == "/abs/path"
+    assert _local_path("file:///abs/path") == "/abs/path"
+    assert _local_path("file://localhost/abs/path") == "/abs/path"
+    assert _local_path("relative/dir") == os.path.abspath("relative/dir")
+    for remote in ("s3://bucket/tpch", "abfss://c@acct.dfs.core.windows.net/x", "gs://b/x", "file://host/x"):
+        assert _local_path(remote) is None
+
+
+def test_windows_drive_path_passes_the_native_parquet_check(pa):
+    engine = DataFusion("C:\\data\\tpch", table_format="parquet")
+    assert engine.schema_or_working_directory_uri == "C:/data/tpch"
+
+
+@pytest.mark.parametrize(
+    ("table_format", "delta_provider"),
+    [("parquet", "delta_table_provider"), ("delta", "delta_table_provider"), ("delta", "arrow_dataset")],
+)
+def test_file_uri_resolves_to_the_absolute_path(pa, tmp_path, monkeypatch, table_format, delta_provider):
+    _write_tables(pa, str(tmp_path), {"lineitem": _tpch_tables(pa)["lineitem"]}, table_format=table_format)
+    elsewhere = tmp_path / "cwd"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)  # a relative path would now resolve under this directory
+    engine = DataFusion(f"file://{tmp_path}", table_format=table_format, delta_provider=delta_provider)
+    assert engine.schema_or_working_directory_uri == str(tmp_path).replace("\\", "/")
+    engine.register_table("lineitem")
+    assert engine.execute_sql_query("SELECT * FROM lineitem") == {"row_count": "400"}
+
+
+def test_session_settings_are_restored_when_opening_fails_after_set(pa, tmp_path, monkeypatch):
+    engine = _lineitem_engine(pa, tmp_path, batch_size=64)
+
+    def broken():
+        raise RuntimeError("provider metadata failed")
+
+    monkeypatch.setattr(engine, "provider_settings", broken)
+    with pytest.raises(RuntimeError, match="provider metadata failed"):
+        engine.open_session({"datafusion.execution.batch_size": "10"})
+    assert engine.effective_settings()["datafusion.execution.batch_size"] == "64"
+    monkeypatch.undo()
+    engine.open_session().close()
+
+
+def test_only_one_session_may_be_open_per_engine(pa, tmp_path):
+    engine = _lineitem_engine(pa, tmp_path, batch_size=64)
+    first = engine.open_session({"datafusion.execution.batch_size": "10"})
+    with pytest.raises(ExecutionError, match="already open") as error:
+        engine.open_session({"datafusion.execution.batch_size": "20"})
+    assert error.value.category == "client"
+    assert engine.effective_settings()["datafusion.execution.batch_size"] == "10"
+    first.close()
+    first.close()  # idempotent
+    assert engine.effective_settings()["datafusion.execution.batch_size"] == "64"
+    engine.open_session().close()
+
+
+def test_cancel_after_a_pending_cancel_was_enforced_reports_completed(pa, tmp_path):
+    engine = _lineitem_engine(pa, tmp_path)
+    session = engine.open_session()
+    handle = session.submit("SELECT * FROM lineitem")
+    assert handle.cancel() == CancelOutcome.UNSUPPORTED
+    with pytest.raises(ExecutionError, match="cancelled"):
+        list(handle.batches())
+    assert handle.cancel() == CancelOutcome.ALREADY_COMPLETED
+    session.close()
+
+
+def test_information_schema_cannot_be_disabled(pa, tmp_path):
+    with pytest.raises(ValueError, match="must stay enabled"):
+        DataFusion(str(tmp_path), config_options={"datafusion.catalog.information_schema": "false"})
+    engine = _lineitem_engine(pa, tmp_path)
+    with pytest.raises(ExecutionError, match="must stay enabled"):
+        engine.open_session({"datafusion.catalog.information_schema": "false"})
+    assert engine.effective_settings()["datafusion.execution.batch_size"] is not None
+
+
+def test_lakebench_api_schema_forbids_information_schema_and_memory_limit_keys():
+    api = pytest.importorskip("lakebench_api", reason="lakebench_api requires Python 3.10+")
+    for key in ("datafusion.catalog.information_schema", "datafusion.runtime.memory_limit"):
+        with pytest.raises(api.ConfigError):
+            api.validate_engine_config(
+                "datafusion", {"schema_or_working_directory_uri": "/tmp/x", "config_options": {key: "false"}}
+            )
+
+
+def test_tpch_query_mode_through_the_runner_registers_tables_first(pa, tmp_path):
+    _write_tables(pa, str(tmp_path), _tpch_tables(pa))
+    engine = DataFusion(str(tmp_path), table_format="parquet")
+    benchmark = TPCH(engine=engine, scenario_name="runner", scale_factor=1000, query_list=["q1", "q6", "q12"])
+    benchmark.run(mode="query", plan=RunPlan(), session_settings={"datafusion.execution.batch_size": "32"})
+
+    result = benchmark.last_run_result
+    assert result.outcome == "completed"
+    assert [a.query_id for a in result.attempts] == ["q1", "q6", "q12"]
+    assert all(a.status == "succeeded" and a.native_id is None for a in result.attempts)
+    assert result.attempts[0].row_count > 0
+    assert result.session["settings"]["datafusion.execution.batch_size"] == "32"
+    assert result.session["settings"]["lakebench.table_provider"] == "native_parquet"
+    assert set(engine.table_providers) == set(TPCH.TABLE_REGISTRY)
+    assert [r["test_item"] for r in benchmark.results] == ["q1", "q6", "q12"]
+    assert all(r["success"] for r in benchmark.results)
+    assert engine._open_session is None  # the benchmark closed its session

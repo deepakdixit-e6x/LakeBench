@@ -23,7 +23,9 @@ from lakebench.benchmarks import TPCH
 from lakebench.engines import DataFusion
 
 engine = DataFusion(
-    schema_or_working_directory_uri="/data/tpch_sf10",  # one table per sub-directory
+    # One table per sub-directory. Local paths, `file://` URIs and Windows drive paths
+    # are resolved to an absolute local path.
+    schema_or_working_directory_uri="/data/tpch_sf10",
     table_format="delta",                  # or "parquet"
     delta_provider="delta_table_provider", # or "arrow_dataset"
     target_partitions=8,                   # optional; DataFusion defaults to the CPU count
@@ -47,6 +49,13 @@ through delta-rs.
 - `settings` are DataFusion configuration keys (`datafusion.execution.batch_size`, ...).
   They are applied with `SET` when the session opens and restored on `close()`.
   Unknown keys fail with `ExecutionError(category="client")` and change nothing.
+  `datafusion.runtime.*` keys are rejected as session settings: setting them replaces the
+  memory pool or disk manager, and restoring them is not reliable. Pass `memory_limit` or
+  `config_options` to the constructor instead. `datafusion.catalog.information_schema`
+  is rejected everywhere, because LakeBench reads effective settings from it.
+- One session may be open per engine at a time. Sessions share the engine's
+  `SessionContext`, so overlapping `SET`/restore would interleave. A second
+  `open_session()` raises `ExecutionError(category="client")` until the first is closed.
 - `submit()` does not plan or run anything. Planning, execution and draining all
   happen while `batches()` is iterated, so they are inside the runner's timing.
   `batches()` streams `pyarrow.RecordBatch`es from `DataFrame.execute_stream()`.

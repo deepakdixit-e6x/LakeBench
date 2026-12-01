@@ -9,6 +9,7 @@ import threading
 from importlib.metadata import version
 from typing import Any, Dict, Iterator, Mapping, Optional, Union
 from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from ..execution.cancel import CancelOutcome
 from ..execution.session import ExecutionError, SessionInfo
@@ -28,7 +29,45 @@ _REPORTED_SETTINGS = (
 
 TABLE_FORMATS = ("delta", "parquet")
 DELTA_PROVIDERS = ("delta_table_provider", "arrow_dataset")
-_LOCAL_SCHEMES = ("", "file")
+#: `effective_settings()` reads `information_schema.df_settings`, so this must stay on.
+_INFORMATION_SCHEMA = "datafusion.catalog.information_schema"
+#: Runtime keys replace the memory pool or disk manager on SET; restoring them cannot
+#: reliably return the previous pool, so they are set only through the constructor.
+_RUNTIME_PREFIX = "datafusion.runtime."
+
+
+def _check_setting_name(name: str, *, session: bool) -> None:
+    """Rejects names that are not DataFusion keys or that LakeBench must control itself."""
+    if not isinstance(name, str) or not _SETTING_NAME.match(name):
+        raise ValueError(f"Invalid DataFusion setting name: {name!r}")
+    if name == _INFORMATION_SCHEMA:
+        raise ValueError(f"{name} must stay enabled; LakeBench reads effective settings from it.")
+    if session and name.startswith(_RUNTIME_PREFIX):
+        raise ValueError(
+            f"{name} cannot be a session setting: runtime settings change the memory pool or disk "
+            "manager and are not restored reliably. Pass it to the DataFusion constructor instead."
+        )
+
+
+def _local_path(uri: str) -> Optional[str]:
+    """
+    Returns an absolute local path for a local URI, or None for a remote one.
+
+    Accepts plain paths (relative or absolute, including Windows drive paths such as
+    ``C:\\data``, which `urlparse` reports with a one-letter scheme) and ``file:`` URIs.
+    """
+    parsed = urlparse(uri)
+    if parsed.scheme == "file":
+        if parsed.netloc not in ("", "localhost"):
+            return None
+        path = url2pathname(parsed.path)
+    elif len(parsed.scheme) == 1:
+        return uri.replace(chr(92), "/")  # already absolute: a Windows drive path
+    elif parsed.scheme == "" or os.path.isabs(uri):
+        path = uri
+    else:
+        return None
+    return os.path.abspath(path).replace(chr(92), "/")
 
 
 class DataFusionQueryHandle:
@@ -61,6 +100,9 @@ class DataFusionQueryHandle:
 
     def batches(self) -> Iterator[Any]:
         with self._lock:
+            if self._cancel_requested:
+                # Never started; later cancel() calls report that the attempt is over.
+                self._state = "done"
             self._check_cancelled()
             self._state = "running"
         stream = None
@@ -105,37 +147,48 @@ class DataFusionSession:
         self.engine = engine
         self._ctx = engine.ctx
         self._previous: Dict[str, Optional[str]] = {}
+        self._closed = False
+        with engine._session_lock:
+            if engine._open_session is not None:
+                # Sessions share one SessionContext; overlapping SET/restore would interleave.
+                raise ExecutionError(
+                    "A DataFusion session is already open on this engine; close it before opening another.",
+                    category="client",
+                )
+            engine._open_session = self
         try:
             for name, value in (settings or {}).items():
-                if not _SETTING_NAME.match(name):
-                    raise ExecutionError(f"Invalid DataFusion setting name: {name!r}", category="client")
+                try:
+                    _check_setting_name(name, session=True)
+                except ValueError as exc:
+                    raise ExecutionError(str(exc), category="client") from exc
                 previous = engine._current_setting(name)
                 try:
                     engine._set(name, str(value))
                 except Exception as exc:
                     raise ExecutionError(f"Could not set {name}: {exc}", category="client") from exc
                 self._previous[name] = previous  # only settings that were actually changed
+            effective = engine.effective_settings(tuple(self._previous))
+            recorded = {name: value for name, value in effective.items() if value is not None}
+            recorded.update(engine.provider_settings())
+            sdk_version = _version_or_none("datafusion")
+            self.session_info = SessionInfo(
+                engine_id="datafusion",
+                engine_flavor="embedded",
+                sdk_name="datafusion",
+                sdk_version=sdk_version,
+                engine_version=sdk_version,
+                compute={
+                    "runner_cpu_count": os.cpu_count(),
+                    "target_partitions": effective.get("datafusion.execution.target_partitions"),
+                },
+                settings=recorded,
+                native_query_handle="none",
+                cancellation="cooperative",
+            )
         except BaseException:
-            self._restore()
+            self.close()
             raise
-        effective = engine.effective_settings(tuple(self._previous))
-        recorded = {name: value for name, value in effective.items() if value is not None}
-        recorded.update(engine.provider_settings())
-        sdk_version = _version_or_none("datafusion")
-        self.session_info = SessionInfo(
-            engine_id="datafusion",
-            engine_flavor="embedded",
-            sdk_name="datafusion",
-            sdk_version=sdk_version,
-            engine_version=sdk_version,
-            compute={
-                "runner_cpu_count": os.cpu_count(),
-                "target_partitions": effective.get("datafusion.execution.target_partitions"),
-            },
-            settings=recorded,
-            native_query_handle="none",
-            cancellation="cooperative",
-        )
 
     def _restore(self):
         for name, value in reversed(list(self._previous.items())):
@@ -152,7 +205,15 @@ class DataFusionSession:
         return DataFusionQueryHandle(self._ctx, sql, kind)
 
     def close(self) -> None:
-        self._restore()
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._restore()
+        finally:
+            with self.engine._session_lock:
+                if self.engine._open_session is self:
+                    self.engine._open_session = None
 
 
 def _version_or_none(package: str) -> Optional[str]:
@@ -262,16 +323,23 @@ class DataFusion(BaseEngine):
             if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
                 raise ValueError(f"{name} must be a positive integer, got {value!r}.")
 
+        for name in config_options or {}:
+            _check_setting_name(name, session=False)
         if "datafusion.runtime.memory_limit" in (config_options or {}):
             # SET replaces the memory pool with a different pool kind than `memory_limit` uses.
             raise ValueError("Set the memory pool with memory_limit, not config_options.")
-        if table_format == "parquet" and urlparse(schema_or_working_directory_uri or "").scheme not in _LOCAL_SCHEMES:
+        local_path = _local_path(schema_or_working_directory_uri or "")
+        if table_format == "parquet" and local_path is None:
             raise ValueError(
                 "DataFusion native Parquet tables are supported for local paths only in this flavor; "
                 "remote object stores need an object store registration that is not implemented."
             )
 
         super().__init__(schema_or_working_directory_uri, storage_options)
+        if local_path is not None:
+            # BaseEngine strips "file:///", which turns an absolute file URI into a relative
+            # path; use the resolved absolute path instead.
+            self.schema_or_working_directory_uri = local_path
         import datafusion
         from datafusion import RuntimeEnvBuilder, SessionConfig, SessionContext
 
@@ -297,9 +365,9 @@ class DataFusion(BaseEngine):
             self.memory_pool = "fair_spill"
 
         self.ctx = SessionContext(config, runtime)
+        self._session_lock = threading.Lock()
+        self._open_session: Optional[DataFusionSession] = None
         for name, value in (config_options or {}).items():
-            if not _SETTING_NAME.match(name):
-                raise ValueError(f"Invalid DataFusion setting name: {name!r}")
             self._set(name, str(value))
 
         self.catalog_name = None
