@@ -278,7 +278,10 @@ class WorkloadRunner:
         return schedule
 
     def _attempt(self, query: QuerySpec, phase: str, repetition: int, attempt: int, sequence: int) -> AttemptRecord:
-        self.events.emit("query_started", query_id=query.query_id, phase=phase, repetition=repetition, attempt=attempt)
+        if query.render_error is None:  # an unrenderable query is never started
+            self.events.emit(
+                "query_started", query_id=query.query_id, phase=phase, repetition=repetition, attempt=attempt
+            )
         limit = self.plan.capture_limit
         captured = CapturedResult()
         handle = None

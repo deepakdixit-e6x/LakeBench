@@ -152,3 +152,73 @@ def test_without_runner_options_the_legacy_path_is_unchanged(engine):
     benchmark.run(mode="query")
     assert not hasattr(benchmark, "last_run_result")
     assert benchmark.results[0]["success"] is True
+
+
+# --- regressions from code review -------------------------------------------------------------
+
+
+def test_repeated_and_empty_query_lists_match_the_legacy_path(engine):
+    benchmark = _benchmark(engine, ["q6", "q6"])
+    benchmark.run(mode="query", plan=RunPlan())
+    assert [a.query_id for a in benchmark.last_run_result.attempts] == ["q6", "q6#2"]
+    assert [r["test_item"] for r in benchmark.results] == ["q6", "q6"]
+
+    empty = _benchmark(engine, ["q6"])
+    empty.query_list = []
+    empty.run(mode="query", plan=RunPlan())
+    assert empty.results == []
+
+
+def test_session_settings_need_a_native_session(engine):
+    benchmark = _benchmark(engine, ["q6"])
+    with pytest.raises(Exception, match="session settings"):
+        benchmark.run(mode="query", session_settings={"x": "1"})
+    assert engine.connection.cursors == []
+
+
+def test_engines_with_custom_implementations_fail_before_any_phase(engine, monkeypatch):
+    benchmark = _benchmark(engine, ["q6"])
+    benchmark.benchmark_impl = object()
+    loads = []
+    monkeypatch.setattr(benchmark, "_run_load_test", lambda: loads.append(1))
+    with pytest.raises(NotImplementedError):
+        benchmark.run(mode="power_test", observer=lambda e: None)
+    assert loads == []
+
+
+def test_cancelled_token_skips_the_load_phase(engine, monkeypatch):
+    benchmark = _benchmark(engine, ["q6"])
+    monkeypatch.setattr(type(engine), "SUPPORTS_LOAD", True)
+    loads = []
+    monkeypatch.setattr(benchmark, "_run_load_test", lambda: loads.append(1))
+    token = CancellationToken()
+    token.cancel()
+    benchmark.run(mode="load_and_query", cancellation=token)
+    assert loads == []
+    assert benchmark.last_run_result.outcome == "cancelled"
+
+
+def test_source_provenance_uses_canonical_text_and_dialect(engine):
+    benchmark = _benchmark(engine, ["q6"])
+    benchmark.run(mode="query", plan=RunPlan())
+    (attempt,) = benchmark.last_run_result.attempts
+    assert attempt.source_sql_hash and attempt.source_sql_hash != attempt.rendered_sql_hash
+
+
+def test_runner_options_do_not_leak_into_later_direct_calls(engine):
+    token = CancellationToken()
+    benchmark = _benchmark(engine, ["q6"])
+    benchmark.run(mode="query", cancellation=token)
+    token.cancel()
+    benchmark._run_query_test()
+    assert benchmark.results[-1]["success"] is True
+    assert len(benchmark.results) == 2
+
+
+def test_unrenderable_queries_emit_no_query_started_event(engine, monkeypatch):
+    benchmark = _benchmark(engine, ["q1"])
+    monkeypatch.setattr(benchmark, "_return_query_definition", lambda name: (_ for _ in ()).throw(ValueError("x")))
+    events = []
+    benchmark.run(mode="query", observer=events.append)
+    assert "query_started" not in [e.type for e in events]
+    assert "client_duration_ns" not in benchmark.results[0]["execution_telemetry"]

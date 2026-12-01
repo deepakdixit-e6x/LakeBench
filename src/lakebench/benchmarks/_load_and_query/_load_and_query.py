@@ -1,6 +1,7 @@
 import importlib.resources
 import inspect
 import json
+import logging
 import posixpath
 from typing import TYPE_CHECKING, Dict, List, Literal, Optional, Union
 
@@ -27,6 +28,9 @@ from ._query_normalizers import (
 
 if TYPE_CHECKING:
     from sqlglot import Expression
+
+
+logger = logging.getLogger(__name__)
 
 
 class _LoadAndQuery(BaseBenchmark):
@@ -361,15 +365,23 @@ class _LoadAndQuery(BaseBenchmark):
                 "Use mode='query' or mode='power_test' and load data separately."
             )
 
-        self._runner_options = (
+        runner_options = (
             dict(observer=observer, cancellation=cancellation, plan=plan, session_settings=session_settings)
             if any(option is not None for option in (observer, cancellation, plan, session_settings))
             else None
         )
+        if runner_options is not None:
+            # Fail before any phase runs, so a long load is never wasted.
+            self._check_runner_options(session_settings)
+        self._runner_options = runner_options
         self.mode = mode
         result_start_index = len(self.results)
         try:
-            if mode == "load":
+            if runner_options is not None and cancellation is not None and cancellation.cancelled:
+                # Cancelled before starting: skip loading; the query phase records the cancellation.
+                if mode in ("query", "power_test", "load_and_query"):
+                    self._run_query_test()
+            elif mode == "load":
                 self._run_load_test()
             elif mode == "query":
                 self._run_query_test()
@@ -378,7 +390,21 @@ class _LoadAndQuery(BaseBenchmark):
             else:
                 self._run_load_and_query()
         finally:
+            self._runner_options = None
             self._log_benchmark_summary(result_start_index)
+
+    def _check_runner_options(self, session_settings):
+        from ...execution import SessionCapable
+
+        if self.benchmark_impl is not None:
+            raise NotImplementedError(
+                f"{type(self.engine).__name__} runs {self.__class__.__name__} through an engine-specific "
+                "implementation; observer/cancellation/plan/session_settings are not supported for it yet."
+            )
+        if session_settings and not isinstance(self.engine, SessionCapable):
+            raise ValueError(
+                f"{type(self.engine).__name__} has no native query session, so session_settings cannot be applied."
+            )
 
     def _prepare_schema(self):
         """
@@ -607,23 +633,41 @@ class _LoadAndQuery(BaseBenchmark):
 
     def _run_query_test_with_runner(self, observer=None, cancellation=None, plan=None, session_settings=None):
         """Runs the query list through `lakebench.execution` (ADR-0002, task 4.6)."""
-        from ...execution import QuerySpec, RunPlan, Workload, WorkloadRunner, open_session, to_timer_results
+        import dataclasses
 
-        if self.benchmark_impl is not None:
-            raise NotImplementedError(
-                f"{type(self.engine).__name__} runs {self.__class__.__name__} through an engine-specific "
-                "implementation; observer/cancellation/plan are not supported for it yet."
-            )
+        from ...execution import QuerySpec, RunPlan, Workload, WorkloadRunner, open_session, to_timer_results
+        from ...execution.workload import sha256_text
+
+        self._check_runner_options(session_settings)
+        if not self.query_list:
+            return
         specs = []
+        name_by_id = {}
         for query_name in self.query_list:
+            # A query listed more than once (e.g. ['*', 'q6']) runs each time, as on the
+            # legacy path; workload IDs must be unique, so repeats get a '#n' suffix.
+            query_id = query_name
+            occurrence = 1
+            while query_id in name_by_id:
+                occurrence += 1
+                query_id = f"{query_name}#{occurrence}"
+            name_by_id[query_id] = query_name
             source = self._canonical_query_text(query_name)
+            source_hash = sha256_text(source) if source is not None else ""  # "" = unknown
             try:
                 rendered = self._return_query_definition(query_name)
             except Exception as error:
-                specs.append(QuerySpec.unrenderable(query_name, source or "", error))
+                spec = QuerySpec.unrenderable(query_id, "", error)
+                specs.append(dataclasses.replace(spec, source_sql_hash=source_hash))
                 continue
             specs.append(
-                QuerySpec.from_sql(query_name, rendered, source_sql=source, source_dialect=self.engine.SQLGLOT_DIALECT)
+                QuerySpec(
+                    query_id=query_id,
+                    sql=rendered,
+                    source_sql_hash=source_hash,
+                    rendered_sql_hash=sha256_text(rendered),
+                    source_dialect=self.CANONICAL_QUERY_DIALECT,
+                )
             )
         workload = Workload(
             workload_id=f"{self.__class__.__name__.lower()}:{self.mode}",
@@ -651,10 +695,12 @@ class _LoadAndQuery(BaseBenchmark):
         rows = []
         for row in to_timer_results(result.attempts):
             row = list(row)
+            query_id = row[1]
+            row[1] = name_by_id.get(query_id, query_id)
             rules = getattr(self, "_applied_query_normalizers", {}).get(row[1])
             if rules:
                 row[8]["query_normalization_rules"] = json.dumps(rules)
-            row[9] = sql_by_query.get(row[1])
+            row[9] = sql_by_query.get(query_id)
             rows.append(tuple(row))
         self.timer.results.extend(rows)
         self.post_results()
@@ -666,7 +712,8 @@ class _LoadAndQuery(BaseBenchmark):
             with importlib.resources.path(package, f"{query_name}.sql") as query_path:
                 with open(query_path, "r") as query_file:
                     return query_file.read()
-        except Exception:
+        except (FileNotFoundError, ModuleNotFoundError):
+            logger.warning("No canonical query text for %s; its source hash is recorded as unknown", query_name)
             return None
 
     def _run_power_test(self):
