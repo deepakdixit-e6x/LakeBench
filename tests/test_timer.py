@@ -94,3 +94,41 @@ def test_module_level_timer_is_kept_for_compatibility():
     assert len(timer.results) == 1
     timer.clear_results()
     assert timer.results == []
+
+
+def test_interrupt_is_recorded_as_failure_and_propagates():
+    import pytest
+
+    t = Timer()
+    with pytest.raises(KeyboardInterrupt):
+        with t(phase="Query", test_item="q1"):
+            raise KeyboardInterrupt()
+
+    assert t.results[0][6] is False
+    assert t.results[0][7] == "KeyboardInterrupt: "
+
+
+def test_failure_with_empty_message_names_the_error_type():
+    t = Timer()
+    with t(phase="Query", test_item="q1"):
+        raise ValueError()
+
+    assert t.results[0][7] == "ValueError: "
+
+
+def test_spark_telemetry_failure_keeps_the_timing_row(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from lakebench.utils import timer as timer_module
+
+    engine = MagicMock()
+    engine.spark_measure_telemetry = True
+    engine.capture_metrics.aggregate_stagemetrics_DF.side_effect = IndexError("no stages")
+    monkeypatch.setattr(timer_module, "_has_spark_context", lambda e: True)
+
+    t = Timer()
+    with t(phase="Query", test_item="q1", engine=engine):
+        pass
+
+    assert len(t.results) == 1
+    assert t.results[0][6] is True

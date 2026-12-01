@@ -80,15 +80,24 @@ class Timer:
 
         start_datetime = datetime.now()
         start_ns = time.perf_counter_ns()
+        completed = False
         error_message = None
         error_type = None
 
+        # Exceptions raised in the block are recorded and not re-raised, so a failed test
+        # item does not abort the benchmark. BaseExceptions (Ctrl+C, SystemExit) are
+        # recorded as failures and propagate.
         try:
             yield timer_context
+            completed = True
         except Exception as e:
             error_message = str(e)
             error_type = type(e).__name__
             logger.error("Error during %s... %s: %s", timer_label, error_type, error_message)
+        except BaseException as e:
+            error_message = str(e)
+            error_type = type(e).__name__
+            raise
 
         finally:
             # Stop the clock before any telemetry collection or bookkeeping.
@@ -104,13 +113,17 @@ class Timer:
                 timer_context.execution_telemetry = {}
 
             if has_sc:
-                engine.spark.sparkContext.setJobDescription(None)
-                if engine.spark_measure_telemetry:
-                    engine.capture_metrics.end()
-                    listener_metrics_agg = engine.capture_metrics.aggregate_stagemetrics_DF()
-                    listener_metrics_dict = listener_metrics_agg.toPandas().iloc[0].to_dict()
-                    listener_metrics_str_dict = {k: str(v) for k, v in listener_metrics_dict.items()}
-                    timer_context.execution_telemetry.update(listener_metrics_str_dict)
+                try:
+                    engine.spark.sparkContext.setJobDescription(None)
+                    if engine.spark_measure_telemetry:
+                        engine.capture_metrics.end()
+                        listener_metrics_agg = engine.capture_metrics.aggregate_stagemetrics_DF()
+                        listener_metrics_dict = listener_metrics_agg.toPandas().iloc[0].to_dict()
+                        listener_metrics_str_dict = {k: str(v) for k, v in listener_metrics_dict.items()}
+                        timer_context.execution_telemetry.update(listener_metrics_str_dict)
+                except Exception:
+                    # Telemetry is best effort; never lose the timing row or mask the block's error.
+                    logger.warning("Could not collect Spark telemetry for %s", timer_label, exc_info=True)
 
             self.results.append(
                 (
@@ -120,8 +133,8 @@ class Timer:
                     start_datetime,
                     duration,
                     iteration,
-                    error_message is None,
-                    f"{error_type}: {error_message}" if error_message else "",
+                    completed,
+                    f"{error_type}: {error_message}" if error_type is not None else "",
                     timer_context.execution_telemetry,
                     timer_context.sql_text if isinstance(timer_context.sql_text, str) else None,
                 )
@@ -129,6 +142,7 @@ class Timer:
 
 
 #: Process-wide timer kept for backward compatibility with code that imports
-#: `lakebench.utils.timer.timer` directly. Benchmarks no longer use it; each
-#: `BaseBenchmark` creates its own `Timer`.
+#: `lakebench.utils.timer.timer` directly. Each `BaseBenchmark` has its own `Timer`
+#: (`self.timer`); `BaseBenchmark.post_results` still collects rows left here, with a
+#: DeprecationWarning, so existing custom benchmark code keeps posting its results.
 timer = Timer()

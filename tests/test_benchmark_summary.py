@@ -112,3 +112,23 @@ def test_posted_rows_snapshot_engine_properties():
 
     assert benchmark.results[0]["engine_properties"] == {"k": "before"}
     assert benchmark.timer.results == []
+
+
+def test_post_results_still_collects_module_timer_rows_with_warning():
+    import pytest
+
+    from lakebench.engines.duckdb import DuckDB
+    from tests.conftest import _uninitialized_engine
+
+    engine = _uninitialized_engine(DuckDB)
+    engine.get_job_cost = lambda duration_ms: None
+    benchmark = _real_benchmark(engine)
+    timer.clear_results()
+    with timer(phase="Load", test_item="custom"):
+        pass
+
+    with pytest.warns(DeprecationWarning, match="module-level"):
+        benchmark.post_results()
+
+    assert [r["test_item"] for r in benchmark.results] == ["custom"]
+    assert timer.results == []
