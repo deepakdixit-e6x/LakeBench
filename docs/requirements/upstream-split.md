@@ -55,7 +55,7 @@ Upstreaming these keeps the private layer thin.
 
 ## 4. Keep in e6 (service integration layer)
 
-Lives on `e6-staging`, ideally as a separate package (e.g. `e6_lakebench_service`) that wraps LakeBench engines.
+Lives on `e6-staging`, ideally as a separate package (e.g. `lakebench_api`) that wraps LakeBench engines; the service calls it, never the reverse.
 
 | Item | Req |
 |---|---|
