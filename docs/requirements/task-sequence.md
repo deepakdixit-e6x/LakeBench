@@ -121,3 +121,19 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
   `src/lakebench_api` descriptors, config schemas, registry/factories, specs for `e6data`,
   `duckdb`, `databricks_sql_warehouse` and the four benchmarks; T-01, T-11, T-12 tests.
   Implementation decisions are recorded in ADR-0001.
+- 2026-12-02: merged into `e6-staging`:
+  - #3 dbOlympics (1.2, 1.3 folded in); #4 monotonic timing + per-benchmark timer (2.1, 2.2);
+    #6 DBSQL full result consumption (2.4); #7 e6data TLS default + runner hardening.
+  - #5 ADR-0001/0002 accepted; open questions decided and recorded (no review gates, per user).
+  - #8 `lakebench.execution` (4.0-4.2, 2.3 attempt status/legacy mapping, 2.6 observer, 2.7 custom
+    SQL workload). #9 `lakebench_api` (3.2-3.6). #10 native sessions for e6data/DuckDB/DBSQL
+    (4.3-4.5). #11 `benchmark.run(observer, cancellation, plan, session_settings)` for TPC-H,
+    TPC-DS, ClickBench (4.6). #12 dbOlympics on the runner + pinned-reference validator (4.6, 6.2
+    first method).
+  - Every PR had a high-effort code review; all findings fixed with regression tests.
+- 2026-12-02: in progress: #13 DataFusion (5.1, review fixes underway); ClickHouse (5.4, tested
+  against clickhouse-server in Docker). Then Trino/Galaxy (5.2) and Snowflake (5.3), which can only
+  be tested with fakes until credentials exist.
+- Still open: 2.5 (largely covered by `SUPPORTS_LOAD` and query-only engines), 6.1, 6.3, 6.4, 7.x.
+  Nothing is live-qualified; e6data, DBSQL, Snowflake and Galaxy need real endpoints (deferred
+  by the user).
