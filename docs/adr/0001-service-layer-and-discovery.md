@@ -1,6 +1,6 @@
 # ADR-0001: Engine/benchmark descriptors and factory API (`lakebench_api`)
 
-- Status: Proposed (review gate for task 3.1)
+- Status: Accepted (2026-12-01; open questions decided below, per instruction not to block on review)
 - Date: 2026-12-01
 - Requirements: LB-META-01..07, LB-EXT-01..03, T-01, T-11, T-12
 - Upstreamable: No (e6-only layer). Depends on core seams that are upstreamable.
@@ -247,8 +247,11 @@ registering them later needs only a spec module.
   upstreaming.
 - **Separate wheel**: cleaner dependency boundary, but two release artifacts to pin; deferred.
 
-## Open questions for review
+## Decisions on open questions
 
-1. Engine IDs as listed (snake_case, `starburst_galaxy` rather than `galaxy`)?
-2. Is `jsonschema` acceptable as a service-layer dependency?
-3. Should existing engines beyond the initial seven be registered now (cheap) or only on demand?
+1. **Engine IDs**: as listed (`e6data`, `duckdb`, `databricks_sql_warehouse`, `datafusion`,
+   `starburst_galaxy`, `snowflake`, `clickhouse`). A generic `trino` ID can be added later as a
+   separate flavor without renaming Galaxy.
+2. **`jsonschema`**: allowed, as a new optional extra `api` (`lakebench[api]`). It is imported
+   lazily inside `validate_engine_config` / `create_engine`; `describe_*` works without it (T-01).
+3. **Other existing engines**: register only the initial seven now; others on demand.

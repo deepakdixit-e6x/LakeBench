@@ -1,6 +1,6 @@
 # ADR-0002: Execution contract, cancellation, events and result model v2
 
-- Status: Proposed (review gate for tasks 4.0 and 2.3)
+- Status: Accepted (2026-12-01; open questions decided below, per instruction not to block on review)
 - Date: 2026-12-01
 - Requirements: LB-EXEC-01..08, LB-TIME-01..06, LB-CANCEL-01..05, LB-OUT-01..05, LB-WORK-01/02,
   LB-VAL-02/05, T-02, T-03, T-08, T-13, T-15
@@ -244,10 +244,12 @@ row only after validation status is known (LB-VAL-05). Validation methods themse
   and works on Python 3.8.
 - **Retrying by default**: hides failures in latency statistics; rejected (LB-TIME-05).
 
-## Open questions for review
+## Decisions on open questions
 
-1. Legacy `iteration TINYINT`: error on >127 (proposed) vs. clamp vs. widen the existing column?
-2. Should the v2 Delta sink be part of this work (proposed: yes, opt-in) or left to the service,
-   which persists JSON to S3?
-3. Default `capture` policy for built-in benchmarks: `discard` (proposed), and `bounded` only when
-   a reference exists?
+1. **Legacy `iteration TINYINT`**: raise a clear error before writing a repetition above 127 to the
+   legacy Delta table. Never clamp or wrap; never alter an existing table's column type.
+2. **v2 Delta sink**: not part of this work. The library provides the versioned JSON codec and
+   in-memory `RunResult`; the service persists JSON (to S3). A v2 Delta sink can be added later
+   on demand. The legacy Delta sink keeps working through the legacy mapping.
+3. **Default capture**: `discard`. When validation is requested and a reference exists, the runner
+   uses `bounded:<n>` with `n` = reference row count + 1 (enough to detect extra rows).
