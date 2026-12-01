@@ -5,6 +5,7 @@ Adding a built-in engine means adding a module here and listing it below.
 
 BUILTIN_SPEC_MODULES = (
     "lakebench_api.engines.databricks_sql_warehouse",
+    "lakebench_api.engines.datafusion",
     "lakebench_api.engines.duckdb",
     "lakebench_api.engines.e6data",
 )

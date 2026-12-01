@@ -191,6 +191,7 @@ def test_secret_annotations():
     secrets = {spec.engine_id: spec.config.secret_paths() for spec in api.registry.engine_specs()}
     assert secrets == {
         "databricks_sql_warehouse": ("auth.access_token",),
+        "datafusion": ("storage_options",),
         "duckdb": ("storage_options",),
         "e6data": ("auth.token", "connection_options"),
     }
@@ -330,7 +331,7 @@ def _full_config(spec):
     return config
 
 
-@pytest.mark.parametrize("engine_id", ["e6data", "duckdb", "databricks_sql_warehouse"])
+@pytest.mark.parametrize("engine_id", ["e6data", "duckdb", "databricks_sql_warehouse", "datafusion"])
 def test_builtin_spec_matches_engine_class(engine_id):
     spec = api.registry.get_engine_spec(engine_id)
     engine_class = api.load_object(spec.engine_class_path)
@@ -434,7 +435,12 @@ def test_failed_builtin_load_is_retried(monkeypatch):
     assert registry._builtins_loaded is False
     assert registry._engines == {}
     monkeypatch.setattr(engines_package, "BUILTIN_SPEC_MODULES", original)
-    assert [spec.engine_id for spec in registry.engine_specs()] == ["databricks_sql_warehouse", "duckdb", "e6data"]
+    assert [spec.engine_id for spec in registry.engine_specs()] == [
+        "databricks_sql_warehouse",
+        "datafusion",
+        "duckdb",
+        "e6data",
+    ]
 
 
 def test_module_available_handles_unusual_sys_modules_entries(tmp_path, monkeypatch):

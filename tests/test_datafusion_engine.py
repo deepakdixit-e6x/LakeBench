@@ -369,3 +369,19 @@ def test_constructor_validates_configuration(pa, tmp_path):
     assert engine.effective_settings(("datafusion.optimizer.max_passes",))["datafusion.optimizer.max_passes"] == "5"
     assert engine.extended_engine_metadata["pricing_source"] == "explicit_cost_per_hour"
     assert engine.extended_engine_metadata["memory_pool"] == "unbounded"
+
+
+def test_lakebench_api_spec_matches_the_session(pa, tmp_path):
+    api = pytest.importorskip("lakebench_api", reason="lakebench_api requires Python 3.10+")
+    spec = api.registry.get_engine_spec("datafusion")
+    _write_tables(pa, str(tmp_path), {"lineitem": _tpch_tables(pa)["lineitem"]})
+    engine = api.create_engine(
+        "datafusion",
+        {"schema_or_working_directory_uri": str(tmp_path), "table_format": "parquet", "memory_limit": "1G"},
+    )
+    assert isinstance(engine, DataFusion) and engine.memory_pool == "fair_spill"
+    info = engine.open_session().session_info
+    assert spec.capabilities.cancellation == info.cancellation
+    assert spec.capabilities.native_query_handle == info.native_query_handle
+    assert set(spec.capabilities.table_formats) == {"delta", "parquet"}
+    assert spec.capabilities.supports_load is DataFusion.SUPPORTS_LOAD
