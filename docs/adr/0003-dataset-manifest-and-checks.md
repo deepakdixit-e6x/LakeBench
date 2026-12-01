@@ -75,6 +75,19 @@ User-facing documentation is [docs/datasets.md](../datasets.md).
     `error`. A failed `count(*)` without `information_schema` evidence is `error`, not `failed`.
     A table name found in several schemas without `schema=` is `error` for the schema check.
 
+15. **Review of PR #22**:
+    - Engine decimals use `numeric_precision`/`numeric_scale` when reported; a bare
+      `NUMBER`/`DECIMAL` without them has an unknown scale and is compatible with integers and
+      decimals.
+    - `catalog=` reads `<catalog>.information_schema.columns` first, then the unqualified view
+      filtered by `table_catalog`. Each step falls back to a `data_type`-only query when the
+      engine lacks the numeric columns.
+    - File checks use each table's recorded location (`table_locations`); `verify_manifest`
+      defaults to the manifest's own tables.
+    - The legacy adapter is detected before anything is submitted.
+    - An ambiguous table name is `error` at every level.
+    - `format="native"` without a native layout is `not_applicable`.
+
 ## Consequences
 
 - Attempts can carry a stable dataset identity; services can store manifests next to results.

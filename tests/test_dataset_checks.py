@@ -286,22 +286,28 @@ class FakeSession:
     session_info = None
 
     def __init__(self, tables, counts):
-        self.tables = tables  # {table: [(column, type)]}
+        # {table: [(column, data_type) or (column, data_type, precision, scale, length)]}
+        self.tables = tables
         self.counts = counts
         self.schemas = ["tpch_sf1000"]
         self.sql = []
         self.kinds = []
+        #: Substrings of information_schema queries this fake rejects (to emulate engines).
+        self.reject = []
 
     def submit(self, sql, *, kind="query", tag=None, deadline=None):
         self.sql.append(sql)
         self.kinds.append(kind)
-        if "information_schema.columns" in sql:
+        if "information_schema" in sql:
+            if any(fragment in sql for fragment in self.reject):
+                return FakeHandle(RuntimeError("unsupported information_schema query"))
+            extended = "numeric_precision" in sql
             rows = [
-                (schema, t, c, ty)
+                (schema, t) + (tuple(c) + (None,) * (5 - len(c)) if extended else tuple(c[:2]))
                 for schema in self.schemas
                 for t, columns in self.tables.items()
                 if f"'{t}'" in sql
-                for c, ty in columns
+                for c in columns
             ]
             return FakeHandle(rows)
         table = sql.rsplit(" ", 1)[-1].split(".")[-1]
@@ -380,9 +386,14 @@ def test_engine_inspection_errors_when_the_session_cannot_return_rows():
         def execute_sql_query(self, sql, context_decorator=None):
             return {}
 
-    results = inspect_engine_tables(LegacySessionAdapter(LegacyEngine()), "tpch", tables=["region"])
-    assert [r.status for r in results] == [ERROR, ERROR, ERROR]
-    assert "no streaming session" in results[1].table("region").details["reason"]
+    engine = LegacyEngine()
+    engine.calls = []
+    engine.execute_sql_query = lambda sql, context_decorator=None: engine.calls.append(sql) or {}
+    for target in (LegacySessionAdapter(engine), engine):
+        results = inspect_engine_tables(target, "tpch", tables=["region"])
+        assert [r.status for r in results] == [ERROR, ERROR, ERROR]
+        assert "no streaming session" in results[1].table("region").details["reason"]
+    assert engine.calls == []  # detected before anything was submitted
 
 
 # DuckDB end to end (skipped when DuckDB is not installed) -------------------------------------
@@ -417,6 +428,15 @@ def test_duckdb_generated_tpch_passes_file_and_engine_checks(tmp_path):
     finally:
         session.close()
     assert [r.status for r in results] == [PASSED, PASSED, PASSED], [r.to_dict() for r in results]
+    session = engine.open_session()
+    try:
+        # DuckDB has no memory.information_schema: the unqualified view is read instead.
+        results = inspect_engine_tables(
+            session, "tpch", scale=0.01, catalog="memory", schema="main", tables=["supplier"], dialect="duckdb"
+        )
+    finally:
+        session.close()
+    assert [r.status for r in results] == [PASSED, PASSED, PASSED], [r.to_dict() for r in results]
     assert (
         connection.execute("SELECT table_name, table_type FROM information_schema.tables").fetchall() == catalog_before
     )
@@ -425,6 +445,101 @@ def test_duckdb_generated_tpch_passes_file_and_engine_checks(tmp_path):
 def test_engine_inspection_flags_a_table_name_found_in_several_schemas():
     session = _engine_tpch()
     session.schemas = ["a", "b"]
-    completeness, schema, _ = inspect_engine_tables(session, "tpch", tables=["region"])
-    assert completeness.status == PASSED
-    assert schema.status == ERROR and "several schemas" in schema.table("region").details["reason"]
+    results = inspect_engine_tables(session, "tpch", tables=["region"])
+    # Every level is ambiguous, including the unqualified count(*) that happened to answer.
+    for result in results:
+        assert result.status == ERROR and "several schemas" in result.table("region").details["reason"]
+    assert results[2].table("region").details["observed"] == 5
+
+
+def test_engine_inspection_reads_snowflake_number_precision_and_scale():
+    session = FakeSession(
+        {
+            "supplier": [
+                ("s_suppkey", "NUMBER", 38, 0, None),
+                ("s_name", "TEXT", None, None, 25),
+                ("s_address", "TEXT", None, None, 40),
+                ("s_nationkey", "NUMBER", 38, 0, None),
+                ("s_phone", "TEXT", None, None, 15),
+                ("s_acctbal", "NUMBER", 15, 2, None),
+                ("s_comment", "TEXT", None, None, 101),
+            ]
+        },
+        {"supplier": 10},
+    )
+    _, schema, _ = inspect_engine_tables(session, "tpch", tables=["supplier"], dialect="snowflake")
+    assert schema.status == PASSED, schema.to_dict()
+    assert "numeric_precision, numeric_scale" in session.sql[0]
+    compatible = {entry["column"]: entry["observed"] for entry in schema.table("supplier").details["compatible_types"]}
+    assert compatible["s_suppkey"] == "NUMBER(38,0)"  # integer stored as a scale-0 decimal
+
+    session.tables["supplier"][5] = ("s_acctbal", "NUMBER", 15, 4, None)
+    _, schema, _ = inspect_engine_tables(session, "tpch", tables=["supplier"], dialect="snowflake")
+    assert schema.table("supplier").details["type_mismatches"][0]["column"] == "s_acctbal"
+
+
+def test_bare_decimal_without_precision_columns_is_not_a_mismatch():
+    session = FakeSession({"region": [("r_regionkey", "NUMBER"), ("r_name", "TEXT"), ("r_comment", "TEXT")]}, {})
+    session.reject = ["numeric_precision"]  # like Trino: no numeric columns
+    _, schema = inspect_engine_tables(session, "tpch", tables=["region"], dialect="snowflake", row_counts=False)
+    assert schema.status == PASSED
+    assert "numeric_precision" not in schema.details["sql"]
+    assert schema.details["information_schema_fallbacks"]
+
+
+def test_catalog_reads_the_catalogs_information_schema_and_falls_back():
+    session = _engine_tpch()
+    inspect_engine_tables(session, "tpch", catalog="My Lake", schema="tpch", tables=["region"], dialect="snowflake")
+    assert 'FROM "My Lake".information_schema.columns' in session.sql[0]
+    assert "lower(table_catalog) = 'my lake'" in session.sql[0]
+    assert session.sql[-1] == 'SELECT count(*) FROM "My Lake".tpch.region'
+
+    session = _engine_tpch()
+    session.reject = ["Lake.information_schema"]  # e.g. DuckDB has one information_schema per session
+    completeness, schema, _ = inspect_engine_tables(session, "tpch", catalog="Lake", tables=["region"])
+    assert completeness.status == PASSED and schema.status == PASSED
+    assert "FROM information_schema.columns" in schema.details["sql"]
+
+
+def test_verify_manifest_defaults_to_the_manifests_tables(tpch_root):
+    import shutil
+
+    for table in list(ROWS):
+        if table != "lineitem":
+            shutil.rmtree(tpch_root / table)
+    manifest = build_manifest("tpch", str(tpch_root), generation_scale=SCALE, tables=["lineitem"])
+    verified = verify_manifest(manifest)
+    assert [r.status for r in verified.verification] == [PASSED, PASSED, NOT_APPLICABLE]
+    assert [t.table for t in verified.verification[0].tables] == ["lineitem"]
+
+
+def test_checks_use_recorded_table_locations(tmp_path):
+    from lakebench.datagen import ClickBenchDataGenerator
+
+    target = tmp_path / "clickbench_download"  # not named "hits"
+    target.mkdir()
+    ddl = read_resource("lakebench.benchmarks.clickbench.resources.ddl.canonical", "ddl.sql").decode("utf-8")
+    columns = table_schemas_from_ddl(ddl)["hits"]
+    pq.write_table(pa.table({name: [1] for name, _ in columns}), str(target / "hits_0.parquet"))
+    manifest = ClickBenchDataGenerator(str(target)).dataset_manifest()
+    verified = verify_manifest(manifest)
+    completeness, schema, row_count = verified.verification
+    assert (completeness.status, schema.status) == (PASSED, PASSED)
+    assert completeness.table("hits").details["location"] == str(target)
+    assert row_count.table("hits").details["observed"] == 1 and row_count.status == FAILED
+
+
+@pytest.mark.parametrize("benchmark_id", ["clickbench", "dbolympics"])
+def test_native_format_without_a_native_layout_is_not_applicable(tmp_path, benchmark_id):
+    results = check_dataset_files(
+        benchmark_id, str(tmp_path), 1 if benchmark_id == "dbolympics" else None, format="native"
+    )
+    assert [r.status for r in results] == [NOT_APPLICABLE] * 3
+    assert "no native file layout" in results[0].tables[0].details["reason"]
+
+
+def test_clickbench_manifest_without_a_target_folder_raises_value_error():
+    from lakebench.datagen import ClickBenchDataGenerator
+
+    with pytest.raises(ValueError, match="target_mount_folder_uri"):
+        ClickBenchDataGenerator().dataset_manifest()

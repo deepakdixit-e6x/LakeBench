@@ -215,6 +215,6 @@ def compare(expected: TypeInfo, observed: TypeInfo) -> str:
     families = {expected.family, observed.family}
     if families == {INTEGER, DECIMAL}:
         decimal = expected if expected.family == DECIMAL else observed
-        if decimal.scale == 0:
+        if decimal.scale in (0, None):  # None: scale not reported (bare NUMBER)
             return COMPATIBLE
     return MISMATCH

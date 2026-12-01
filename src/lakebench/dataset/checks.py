@@ -190,6 +190,9 @@ def _local_root(location: str) -> Optional[str]:
     return None if "://" in location else location
 
 
+_REMOTE_REASON = "file checks need a local or mounted path; inspect the tables through an engine instead"
+
+
 def table_data_files(benchmark_id: str, table_dir: str, data_format: str) -> List[str]:
     """Data files of one table folder (hidden and ``_``-prefixed entries skipped), sorted."""
     if data_format == "parquet":
@@ -209,8 +212,48 @@ def table_data_files(benchmark_id: str, table_dir: str, data_format: str) -> Lis
     return sorted(found)
 
 
-def _files_or_failure(benchmark_id: str, root: str, table: str, data_format: str):
-    table_dir = os.path.join(root, table)
+def _table_dirs(
+    location: Optional[str], names: Sequence[str], table_locations: Optional[Mapping[str, str]]
+) -> Dict[str, Optional[str]]:
+    """Local folder per table: its recorded location if given, else ``<location>/<table>``; ``None`` if remote."""
+    recorded = dict(table_locations or {})
+    root = _local_root(location) if location is not None else None
+    dirs: Dict[str, Optional[str]] = {}
+    for table in names:
+        if recorded.get(table):
+            dirs[table] = _local_root(recorded[table])
+        else:
+            dirs[table] = os.path.join(root, table) if root is not None else None
+    return dirs
+
+
+def _file_details(
+    benchmark_id: str,
+    format: str,
+    location: Optional[str],
+    scope: str,
+    table_locations: Optional[Mapping[str, str]],
+) -> Dict[str, Any]:
+    details: Dict[str, Any] = {
+        "benchmark_id": benchmark_id,
+        "format": format,
+        "location": None if location is None else os.fspath(location),
+        "scope": scope,
+    }
+    if table_locations:
+        details["table_locations"] = dict(sorted(table_locations.items()))
+    return details
+
+
+def _no_native_layout(benchmark_id: str, format: str) -> Optional[str]:
+    if format == "native" and benchmark_id not in _NATIVE_SUFFIXES:
+        return f"{benchmark_id} has no native file layout"
+    return None
+
+
+def _files_or_failure(benchmark_id: str, table: str, table_dir: Optional[str], data_format: str):
+    if table_dir is None:
+        return None, TableResult(table, ERROR, {"reason": _REMOTE_REASON})
     if not os.path.isdir(table_dir):
         return None, TableResult(table, FAILED, {"reason": "table folder is missing", "location": table_dir})
     files = table_data_files(benchmark_id, table_dir, data_format)
@@ -220,28 +263,35 @@ def _files_or_failure(benchmark_id: str, root: str, table: str, data_format: str
 
 
 def check_completeness(
-    benchmark_id: str, location: str, *, format: str = "parquet", tables: Optional[Iterable[str]] = None
+    benchmark_id: str,
+    location: Optional[str],
+    *,
+    format: str = "parquet",
+    tables: Optional[Iterable[str]] = None,
+    table_locations: Optional[Mapping[str, str]] = None,
 ) -> CheckResult:
-    """Every required table has data under ``<location>/<table>/``; dbOlympics has each period exactly once."""
+    """
+    Every required table has data in its folder; dbOlympics has each period exactly once.
+
+    A table's folder is ``table_locations[table]`` when given (e.g. a manifest's
+    ``TableEntry.location``), otherwise ``<location>/<table>``.
+    """
     names, scope = _scope(benchmark_id, tables)
     method = "directory_listing"
-    details = {"benchmark_id": benchmark_id, "format": format, "location": os.fspath(location), "scope": scope}
-    root = _local_root(location)
-    if root is None:
+    details = _file_details(benchmark_id, format, location, scope, table_locations)
+    no_layout = _no_native_layout(benchmark_id, format)
+    if no_layout:
         return _whole_check(
-            "files.completeness",
-            COMPLETENESS,
-            FILES,
-            method,
-            names,
-            ERROR,
-            "file checks need a local or mounted path; inspect the tables through an engine instead",
-            **details,
+            "files.completeness", COMPLETENESS, FILES, method, names, NOT_APPLICABLE, no_layout, **details
         )
+    dirs = _table_dirs(location, names, table_locations)
     results = []
     for table in names:
-        table_dir = os.path.join(root, table)
+        table_dir = dirs[table]
         if format == "delta":
+            if table_dir is None:
+                results.append(TableResult(table, ERROR, {"reason": _REMOTE_REASON}))
+                continue
             log = os.path.join(table_dir, "_delta_log")
             commits = sorted(n for n in os.listdir(log) if n.endswith(".json")) if os.path.isdir(log) else []
             status = PASSED if commits else FAILED
@@ -253,7 +303,7 @@ def check_completeness(
         if format not in ("parquet", "native"):
             results.append(TableResult(table, NOT_APPLICABLE, {"reason": f"no file layout defined for {format}"}))
             continue
-        files, failure = _files_or_failure(benchmark_id, root, table, format)
+        files, failure = _files_or_failure(benchmark_id, table, table_dir, format)
         if failure is not None:
             results.append(failure)
             continue
@@ -309,53 +359,38 @@ def _schema_status(outcome: Mapping[str, Any]) -> str:
 
 def check_schema(
     benchmark_id: str,
-    location: str,
+    location: Optional[str],
     *,
     format: str = "parquet",
     tables: Optional[Iterable[str]] = None,
     compare_types: Optional[bool] = None,
+    table_locations: Optional[Mapping[str, str]] = None,
 ) -> CheckResult:
     """Each table's Parquet files have exactly the canonical columns with compatible types (footers only)."""
     names, scope = _scope(benchmark_id, tables)
     if compare_types is None:
         compare_types = benchmark_id not in _FILE_TYPES_NOT_CANONICAL
     method = "parquet_footer"
-    details = {
-        "benchmark_id": benchmark_id,
-        "format": format,
-        "location": os.fspath(location),
-        "scope": scope,
-        "types_compared": compare_types,
-    }
-    root = _local_root(location)
+    details = _file_details(benchmark_id, format, location, scope, table_locations)
+    details["types_compared"] = compare_types
     if format != "parquet":
-        reason = (
+        reason = _no_native_layout(benchmark_id, format) or (
             "native text files are untyped; the schema is applied on load"
             if format == "native"
             else f"file-level schema inspection is not implemented for {format}; inspect through an engine"
         )
         return _whole_check("files.schema", SCHEMA, FILES, method, names, NOT_APPLICABLE, reason, **details)
-    if root is None:
-        return _whole_check(
-            "files.schema",
-            SCHEMA,
-            FILES,
-            method,
-            names,
-            ERROR,
-            "file checks need a local or mounted path; inspect the tables through an engine instead",
-            **details,
-        )
     import pyarrow.parquet as pq
 
+    dirs = _table_dirs(location, names, table_locations)
     schemas = expected_schema(benchmark_id)
     results = []
     for table in names:
-        files, failure = _files_or_failure(benchmark_id, root, table, format)
+        table_dir = dirs[table]
+        files, failure = _files_or_failure(benchmark_id, table, table_dir, format)
         if failure is not None:
             results.append(failure)
             continue
-        table_dir = os.path.join(root, table)
         try:
             # Every footer is read: a dataset's schema is otherwise taken from one file.
             file_schemas = [pq.read_schema(path) for path in files]
@@ -403,11 +438,12 @@ def _row_count_result(table: str, expected: Optional[int], observed: int, extra:
 
 def check_row_counts(
     benchmark_id: str,
-    location: str,
+    location: Optional[str],
     scale: Optional[float],
     *,
     format: str = "parquet",
     tables: Optional[Iterable[str]] = None,
+    table_locations: Optional[Mapping[str, str]] = None,
 ) -> CheckResult:
     """
     Compares row counts with the counts the benchmark defines at ``scale``.
@@ -420,41 +456,18 @@ def check_row_counts(
     scale = normalize_scale(scale)
     names, scope = _scope(benchmark_id, tables)
     method = {"parquet": "parquet_footer", "native": "line_count"}.get(format, "none")
-    details = {
-        "benchmark_id": benchmark_id,
-        "format": format,
-        "location": os.fspath(location),
-        "scope": scope,
-        "scale": scale,
-        "scale_source": "caller",
-    }
-    root = _local_root(location)
-    if format not in ("parquet", "native"):
-        return _whole_check(
-            "files.row_count",
-            ROW_COUNT,
-            FILES,
-            method,
-            names,
-            NOT_APPLICABLE,
-            f"file-level row counting is not implemented for {format}; inspect through an engine",
-            **details,
-        )
-    if root is None:
-        return _whole_check(
-            "files.row_count",
-            ROW_COUNT,
-            FILES,
-            method,
-            names,
-            ERROR,
-            "file checks need a local or mounted path; inspect the tables through an engine instead",
-            **details,
-        )
+    details = _file_details(benchmark_id, format, location, scope, table_locations)
+    details.update(scale=scale, scale_source="caller")
+    reason = _no_native_layout(benchmark_id, format)
+    if reason is None and format not in ("parquet", "native"):
+        reason = f"file-level row counting is not implemented for {format}; inspect through an engine"
+    if reason:
+        return _whole_check("files.row_count", ROW_COUNT, FILES, method, names, NOT_APPLICABLE, reason, **details)
+    dirs = _table_dirs(location, names, table_locations)
     expected_counts = expected_row_counts(benchmark_id, scale)
     results = []
     for table in names:
-        files, failure = _files_or_failure(benchmark_id, root, table, format)
+        files, failure = _files_or_failure(benchmark_id, table, dirs[table], format)
         if failure is not None:
             results.append(failure)
             continue
@@ -466,7 +479,7 @@ def check_row_counts(
             else:
                 observed = sum(_count_lines(path) for path in files)
         except Exception as exc:
-            results.append(TableResult(table, ERROR, {"reason": f"{type(exc).__name__}: {exc}"}))
+            results.append(TableResult(table, ERROR, {"reason": _error_text(exc)}))
             continue
         results.append(_row_count_result(table, expected_counts.get(table), observed, {"files": len(files)}))
     return _result("files.row_count", ROW_COUNT, FILES, method, results, details)
@@ -474,27 +487,43 @@ def check_row_counts(
 
 def check_dataset_files(
     benchmark_id: str,
-    location: str,
+    location: Optional[str],
     scale: Optional[float],
     *,
     format: str = "parquet",
     tables: Optional[Iterable[str]] = None,
+    table_locations: Optional[Mapping[str, str]] = None,
 ) -> List[CheckResult]:
     """Runs the completeness, schema and row-count file checks."""
     tables = None if tables is None else list(tables)
+    options: Dict[str, Any] = dict(format=format, tables=tables, table_locations=table_locations)
     return [
-        check_completeness(benchmark_id, location, format=format, tables=tables),
-        check_schema(benchmark_id, location, format=format, tables=tables),
-        check_row_counts(benchmark_id, location, scale, format=format, tables=tables),
+        check_completeness(benchmark_id, location, **options),
+        check_schema(benchmark_id, location, **options),
+        check_row_counts(benchmark_id, location, scale, **options),
     ]
 
 
 def verify_manifest(manifest, tables: Optional[Iterable[str]] = None):
-    """Runs the file checks against ``manifest.location`` at its stated generation scale; returns a new manifest."""
-    if manifest.location is None:
+    """
+    Runs the file checks at the manifest's stated generation scale; returns a new manifest.
+
+    ``tables`` defaults to the manifest's listed tables (a subset manifest checks only its
+    subset). Each table is read from its recorded ``TableEntry.location``, falling back to
+    ``<manifest.location>/<table>``.
+    """
+    table_locations = {table.name: table.location for table in manifest.tables if table.location}
+    if manifest.location is None and not table_locations:
         raise ValueError("The manifest has no location to check.")
+    if tables is None and manifest.tables:
+        tables = [table.name for table in manifest.tables]
     results = check_dataset_files(
-        manifest.benchmark_id, manifest.location, manifest.generation_scale, format=manifest.format, tables=tables
+        manifest.benchmark_id,
+        manifest.location,
+        manifest.generation_scale,
+        format=manifest.format,
+        tables=tables,
+        table_locations=table_locations,
     )
     return manifest.with_verification(results)
 
@@ -539,6 +568,101 @@ def _error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def _engine_type(
+    data_type: Any, precision: Any = None, scale: Any = None, length: Any = None, dialect: Optional[str] = None
+) -> _types.TypeInfo:
+    """
+    TypeInfo of an ``information_schema.columns`` row.
+
+    Some engines report a bare ``NUMBER``/``DECIMAL`` in ``data_type`` and the precision
+    and scale in ``numeric_precision``/``numeric_scale`` (Snowflake); SQLGlot would build
+    the bare name as ``DECIMAL(38, 0)``. Precision and scale therefore come from the
+    numeric columns when reported, and are unknown (not 0) when the type text has none.
+    """
+    text = "" if data_type is None else str(data_type)
+    info = _types.from_sql_text(text, dialect)
+    display = text
+    if length not in (None, "") and "(" not in text and info.family == _types.STRING:
+        display = f"{text}({length})"
+    if info.family != _types.DECIMAL:
+        return _types.TypeInfo(info.family, display, info.precision, info.scale)
+    stated = "(" in text
+    precision = _int_or_none(precision)
+    scale = _int_or_none(scale)
+    if precision is None and stated:
+        precision = info.precision
+    if scale is None and stated:
+        scale = info.scale
+    if precision is not None and scale is not None and not stated:
+        display = f"{text}({precision},{scale})"
+    return _types.TypeInfo(_types.DECIMAL, display, precision, scale)
+
+
+def _int_or_none(value: Any) -> Optional[int]:
+    try:
+        return None if value in (None, "") else int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _columns_queries(
+    names: Sequence[str], catalog: Optional[str], schema: Optional[str], dialect: Optional[str]
+) -> List[Tuple[str, bool]]:
+    """``(sql, extended)`` candidates, most specific first.
+
+    With ``catalog`` the catalog's own ``information_schema`` is read first; engines that
+    expose one ``information_schema`` per session (DuckDB) then fall back to the
+    unqualified view filtered by ``table_catalog``. Engines without
+    ``numeric_precision``/``numeric_scale``/``character_maximum_length`` (Trino) fall back
+    to ``data_type`` alone.
+    """
+    from sqlglot import exp
+
+    filters = ["lower(table_name) IN (" + ", ".join(_literal(t.lower(), dialect) for t in names) + ")"]
+    if schema is not None:
+        filters.append(f"lower(table_schema) = {_literal(schema.lower(), dialect)}")
+    if catalog is not None:
+        filters.append(f"lower(table_catalog) = {_literal(catalog.lower(), dialect)}")
+    sources = []
+    if catalog is not None:
+        sources.append(exp.table_("columns", db="information_schema", catalog=catalog).sql(dialect=dialect))
+    sources.append("information_schema.columns")
+    basic = "table_schema, table_name, column_name, data_type"
+    extended = basic + ", numeric_precision, numeric_scale, character_maximum_length"
+    where = " WHERE " + " AND ".join(filters) + " ORDER BY table_schema, table_name, ordinal_position"
+    return [
+        (f"SELECT {columns} FROM {source}{where}", is_extended)
+        for source in sources
+        for columns, is_extended in ((extended, True), (basic, False))
+    ]
+
+
+def _is_legacy_session(session: Any) -> bool:
+    from ..execution.session import LegacySessionAdapter
+
+    return isinstance(session, LegacySessionAdapter)
+
+
+def _all_error(
+    names: Sequence[str], reason: str, details: Mapping[str, Any], columns: bool, row_counts: bool
+) -> List[CheckResult]:
+    checks = [("engine.completeness", COMPLETENESS, "none")]
+    if columns:
+        checks.append(("engine.schema", SCHEMA, "information_schema"))
+    if row_counts:
+        checks.append(("engine.row_count", ROW_COUNT, "count"))
+    return [
+        _result(check, level, ENGINE, method, [TableResult(t, ERROR, {"reason": reason}) for t in names], details)
+        for check, level, method in checks
+    ]
+
+
+_LEGACY_REASON = (
+    "this engine has no streaming session (legacy adapter); its results cannot be read for inspection, "
+    "so no query was submitted"
+)
+
+
 def inspect_engine_tables(
     session_or_engine: Any,
     benchmark_id: str,
@@ -556,61 +680,69 @@ def inspect_engine_tables(
     Inspects benchmark tables as an engine sees them, with read-only ``SELECT`` statements.
 
     ``session_or_engine`` is an open `QuerySession` (left open) or an engine (a session
-    is opened and closed here). Columns come from one ``information_schema.columns``
-    query filtered by ``catalog``/``schema`` when given; row counts from
-    ``SELECT count(*)`` per table. ``scale`` is the generation scale the caller states;
-    with ``None`` only scale-independent counts are compared and observed counts are
-    still reported. ``dialect`` is the SQLGlot dialect used to quote identifiers and to
-    parse reported type names. Returns completeness, schema and row-count results with
-    source ``engine``.
+    is opened and closed here). Columns come from ``information_schema.columns`` (the
+    catalog's own when ``catalog`` is given, filtered by ``catalog``/``schema``); row
+    counts from ``SELECT count(*)`` per table. ``scale`` is the generation scale the
+    caller states; with ``None`` only scale-independent counts are compared and observed
+    counts are still reported. ``dialect`` is the SQLGlot dialect used to quote
+    identifiers and to parse reported type names. Returns completeness, schema and
+    row-count results with source ``engine``. Engines without a streaming session (the
+    legacy adapter) get ``error`` results and no query is submitted.
     """
-    from ..execution.session import open_session
+    from ..execution.session import SessionCapable, open_session
     from .scale import normalize_scale
 
     scale = normalize_scale(scale)
     names, scope = _scope(benchmark_id, tables)
+    details: Dict[str, Any] = {
+        "benchmark_id": benchmark_id,
+        "scope": scope,
+        "catalog": catalog,
+        "schema": schema,
+        "dialect": dialect,
+    }
     owns_session = not hasattr(session_or_engine, "submit")
+    if (owns_session and not isinstance(session_or_engine, SessionCapable)) or (
+        not owns_session and _is_legacy_session(session_or_engine)
+    ):
+        engine_name = type(getattr(session_or_engine, "engine", session_or_engine)).__name__
+        details.update(engine_id=None, engine_flavor=engine_name)
+        return _all_error(names, _LEGACY_REASON, details, columns, row_counts)
+
     session = open_session(session_or_engine) if owns_session else session_or_engine
     try:
         info = getattr(session, "session_info", None)
-        details: Dict[str, Any] = {
-            "benchmark_id": benchmark_id,
-            "scope": scope,
-            "catalog": catalog,
-            "schema": schema,
-            "dialect": dialect,
-            "engine_id": getattr(info, "engine_id", None),
-            "engine_flavor": getattr(info, "engine_flavor", None),
-        }
+        details.update(engine_id=getattr(info, "engine_id", None), engine_flavor=getattr(info, "engine_flavor", None))
 
         observed_columns: Optional[Dict[str, List[Tuple[str, _types.TypeInfo]]]] = None
         schemas_seen: Dict[str, Dict[str, List[Tuple[str, _types.TypeInfo]]]] = {}
         columns_error = None
         columns_sql = None
         if columns:
-            filters = ["lower(table_name) IN (" + ", ".join(_literal(t.lower(), dialect) for t in names) + ")"]
-            if schema is not None:
-                filters.append(f"lower(table_schema) = {_literal(schema.lower(), dialect)}")
-            if catalog is not None:
-                filters.append(f"lower(table_catalog) = {_literal(catalog.lower(), dialect)}")
-            columns_sql = (
-                "SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns WHERE "
-                + " AND ".join(filters)
-                + " ORDER BY table_schema, table_name, ordinal_position"
-            )
-            try:
+            attempts = []
+            for sql, extended in _columns_queries(names, catalog, schema, dialect):
+                try:
+                    rows = _query_rows(session, sql)
+                except Exception as exc:
+                    attempts.append(_error_text(exc))
+                    continue
+                columns_sql = sql
                 observed_columns = {}
-                for table_schema, table_name, column_name, data_type in _query_rows(session, columns_sql):
+                for row in rows:
+                    table_schema, table_name, column_name, data_type = row[:4]
+                    numeric = row[4:7] if extended else ()
                     by_schema = schemas_seen.setdefault(str(table_name).lower(), {})
                     by_schema.setdefault(str(table_schema), []).append(
-                        (str(column_name).lower(), _types.from_sql_text(str(data_type), dialect))
+                        (str(column_name).lower(), _engine_type(data_type, *numeric, dialect=dialect))
                     )
                 for table_name, by_schema in schemas_seen.items():
                     # Without a schema filter a name may match tables in several schemas.
                     observed_columns[table_name] = next(iter(by_schema.values())) if len(by_schema) == 1 else []
-            except Exception as exc:
-                observed_columns = None
-                columns_error = _error_text(exc)
+                break
+            if observed_columns is None:
+                columns_error = "; ".join(attempts)
+            elif attempts:
+                details["information_schema_fallbacks"] = attempts
 
         counts: Dict[str, Any] = {}
         count_sql: Dict[str, str] = {}
@@ -626,10 +758,22 @@ def inspect_engine_tables(
         if owns_session:
             session.close()
 
+    # A name listed in several schemas without schema= makes every level ambiguous.
+    ambiguous = {
+        table: sorted(schemas_seen[table.lower()]) for table in names if len(schemas_seen.get(table.lower(), {})) > 1
+    }
+
+    def ambiguous_result(table: str, extra: Optional[Mapping[str, Any]] = None) -> TableResult:
+        reason = f"table name found in several schemas ({', '.join(ambiguous[table])}); pass schema="
+        return TableResult(table, ERROR, dict(extra or {}, reason=reason))
+
     results = []
     # completeness: the table is visible through information_schema or answers count(*)
     completeness = []
     for table in names:
+        if table in ambiguous:
+            completeness.append(ambiguous_result(table))
+            continue
         listed = observed_columns is not None and table.lower() in observed_columns
         counted = table in counts and not isinstance(counts[table], Exception)
         evidence = [m for m, ok in (("information_schema", listed), ("count", counted)) if ok]
@@ -665,10 +809,8 @@ def inspect_engine_tables(
             if observed_columns is None:
                 schema_results.append(TableResult(table, ERROR, {"reason": columns_error}))
                 continue
-            found_in = sorted(schemas_seen.get(table.lower(), {}))
-            if len(found_in) > 1:
-                reason = f"table name found in several schemas ({', '.join(found_in)}); pass schema="
-                schema_results.append(TableResult(table, ERROR, {"reason": reason}))
+            if table in ambiguous:
+                schema_results.append(ambiguous_result(table))
                 continue
             observed = observed_columns.get(table.lower())
             if not observed:
@@ -695,6 +837,12 @@ def inspect_engine_tables(
         count_results = []
         for table in names:
             observed = counts[table]
+            if table in ambiguous:
+                extra: Dict[str, Any] = {"sql": count_sql[table]}
+                if not isinstance(observed, Exception):
+                    extra["observed"] = observed
+                count_results.append(ambiguous_result(table, extra))
+                continue
             if isinstance(observed, Exception):
                 listed = observed_columns is not None and table.lower() in observed_columns
                 status = ERROR if (observed_columns is None or listed) else FAILED

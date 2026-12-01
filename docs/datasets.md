@@ -99,12 +99,18 @@ results stay available (partial completion, LB-DATA-06).
 
 | Check | Source | Formats | Method |
 |---|---|---|---|
-| `files.completeness` | files | parquet, native, delta (`_delta_log` present) | directory listing |
+| `files.completeness` | files | parquet, native (TPC only), delta (`_delta_log` present) | directory listing |
 | `files.schema` | files | parquet (native: not applicable, untyped text) | every Parquet footer; files that disagree fail |
 | `files.row_count` | files | parquet (footers), native (line count) | |
 | `engine.completeness` | engine | any | table listed in `information_schema.columns` or answers `count(*)` |
 | `engine.schema` | engine | any | `information_schema.columns`, type names parsed with the given SQLGlot dialect |
 | `engine.row_count` | engine | any | `SELECT count(*)` per table |
+
+File checks read each table from `table_locations[table]` when given, otherwise
+`<location>/<table>`. `verify_manifest` passes each `TableEntry.location` (so a ClickBench download
+folder not named `hits` verifies) and checks only the manifest's listed tables (so a subset manifest
+passes completeness). `format="native"` for ClickBench or dbOlympics, which have no native layout,
+is `not_applicable`.
 
 Defined row counts: TPC-H `nation` 25, `region` 5, and `supplier`/`customer`/`part`/`partsupp`/
 `orders` per SF (`lineitem` has no exact count); TPC-DS dimension tables and `inventory` at the
@@ -115,6 +121,9 @@ Tables without a defined count are `not_applicable` with the observed count in `
 Type comparison uses families (integer, decimal, float, string, binary, date, timestamp, boolean,
 array). Different integer widths and decimal precision are `compatible`; a different decimal scale
 or family is a mismatch, except integer vs. a scale-0 decimal (e.g. Snowflake `NUMBER(38,0)`).
+Engine decimal precision and scale come from `information_schema.columns.numeric_precision` and
+`numeric_scale` when the engine reports them (Snowflake's `data_type` is a bare `NUMBER`); a bare
+`NUMBER`/`DECIMAL` without them has an unknown scale and is `compatible`, never a mismatch.
 Unparseable engine type names are listed as unchecked. ClickBench's published Parquet stores dates
 and timestamps as integers and strings as binary, so the file-level schema check compares column
 names only for ClickBench.
@@ -134,8 +143,13 @@ manifest = manifest.with_verification(results)
 
 Engine inspection needs a session that streams results (native sessions: DuckDB, DataFusion,
 e6data, Databricks SQL warehouse, ClickHouse, Trino, Snowflake). Engines served by the legacy
-adapter report `error`. Pass `schema=` when the same table name exists in several schemas;
-otherwise the schema check reports `error` for that table. A failed `count(*)` without
+adapter report `error` without submitting any query. With `catalog=`, the catalog's own
+`<catalog>.information_schema.columns` is read first (identifier quoted for the dialect); engines
+with one session-wide `information_schema` (DuckDB) fall back to the unqualified view filtered by
+`table_catalog`, and engines without the numeric columns (Trino) to `data_type` alone. Fallbacks
+are listed in `details.information_schema_fallbacks`. Pass `schema=` when the same table name
+exists in several schemas; otherwise completeness, schema and row count all report `error` for
+that table. A failed `count(*)` without
 `information_schema` evidence is reported as `error`, because it cannot distinguish a missing
 table from a permission or engine error. Engine inspection has been run against DuckDB in tests
 only; `information_schema` support on the other engines is not verified.

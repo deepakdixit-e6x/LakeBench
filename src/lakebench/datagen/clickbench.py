@@ -57,6 +57,8 @@ class ClickBenchDataGenerator:
             source=f"https://datasets.clickhouse.com/hits_compatible/{source_folder}/",
             identity_parameters={"source_folder": source_folder},
         )
+        if self.target_mount_folder_path is None:
+            raise ValueError("dataset_manifest() needs the generator's target_mount_folder_uri (the hits folder).")
         target = os.fspath(self.target_mount_folder_path)
         manifest = build_manifest("clickbench", None, generation_scale=None, format="parquet", generator=generator)
         hits = table_entry("clickbench", "hits", target, "parquet", include_row_counts)
