@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from ..catalogs import CatalogEvidence, engine_native_support
 from ..config_schema import AuthAlternative, ConfigField, ConfigSchema
 from ..descriptors import EngineCapabilities
 from ..registry import EngineSpec
@@ -143,6 +144,22 @@ def build(engine_class: type, config: Mapping[str, Any]):
     )
 
 
+#: Tables already exist in the selected Trino catalog; its connector (Hive, Iceberg, Delta Lake,
+#: memory, ...) is configured on the server and not inferred by LakeBench.
+CATALOGS = (
+    engine_native_support(
+        CONFIG,
+        state="locally_tested",
+        evidence=CatalogEvidence(
+            date="2026-12-02",
+            environment="trinodb/trino:483 in Docker, trino client 0.340.0",
+            notes="Queries read tables in the container's memory catalog created by the test setup.",
+            references=("tests/integration/test_trino_live.py", "docs/engines/trino/README.md"),
+        ),
+    ),
+)
+
+
 SPEC = EngineSpec(
     engine_id="trino",
     spec_version=1,
@@ -156,4 +173,5 @@ SPEC = EngineSpec(
     config=CONFIG,
     capabilities=CAPABILITIES,
     build=build,
+    catalogs=CATALOGS,
 )

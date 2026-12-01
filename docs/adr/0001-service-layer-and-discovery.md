@@ -308,3 +308,45 @@ registering them later needs only a spec module.
 12. **Python gate**: `import lakebench_api` raises `ImportError` below 3.10; its tests use
     `pytest.importorskip` so the 3.8/3.9 CI legs skip them. `jsonschema` is also in the `dev`
     dependency group (3.10+) so CI exercises validation.
+
+## Decisions made during implementation (tasks 7.1 and 6.4)
+
+1. **Qualification package**: `lakebench_api.qualification` holds the model
+   (`CompatibilityCell`, `Evidence`, `EvidenceCheck`) and `bundled.json`, a
+   `lakebench.qualification/1` document. `describe_compatibility(extra_evidence=None)` merges it
+   with caller evidence (a document or an iterable of cells); an external cell replaces only the
+   bundled cell with the same key and is always labelled `source="external"`. External cells must
+   name a registered engine, benchmark and workload mode. Cells are returned only for registered
+   engines and benchmarks; there are no synthesized placeholder cells.
+2. **Cell key**: benchmark x engine ID x workload mode x storage profile. The ADR's "mode" axis is
+   the benchmark workload mode (`query`, `power_test`, `load`, `load_and_query`), named
+   `workload_mode` to avoid confusion with the descriptor's embedded/remote `mode`, which the
+   engine ID already fixes. Storage profiles: `local_delta`, `local_parquet`, `engine_memory`,
+   `engine_native`, or `any` when the state does not depend on storage.
+3. **Counts instead of a pass flag**: evidence holds checks (`render`, `plan`, `load`, `execute`,
+   `compare`) with `total`, `checked`, `passed` and `failing_ids`, validated so that
+   `passed + len(failing_ids) == checked <= total`. `full_suite` is derived and false whenever a
+   check is partial or has failures (T-09). `locally_tested` and `live_qualified` require a check
+   from a running engine; `live_qualified` requires executed queries.
+4. **Honest bundled evidence**: derived from the engine READMEs, `reports/coverage/duckdb.md` and
+   PRs #10-#17. Nothing is `live_qualified`. Engines tested only with fake connectors (e6data,
+   Databricks SQL warehouse, Snowflake, Starburst Galaxy) are `rendered`. DuckDB TPC/ClickBench
+   evidence is the upstream 2.0.0 integration run and says so. Bundled `render` counts are
+   recomputed by a test that renders every query for every registered engine.
+5. **Catalog capabilities** (`lakebench_api.catalogs`): providers are listed separately from
+   engines (`describe_catalogs()`); `EngineSpec.catalogs` / `EngineDescriptor.catalogs` hold
+   `EngineCatalogSupport` entries with protocol, auth families (from the config's auth IDs), table
+   formats, all four operations (`read`, `inspect`, `register`, `write`) with an effect scope, a
+   state and evidence. Unity Catalog OSS, managed Databricks Unity Catalog (as an API), Iceberg
+   REST, Hive Metastore and Glue are known providers with no engine support. Remote engines use
+   `engine_native` (read; DBSQL also persistent Delta writes on load); DuckDB and DataFusion use
+   `storage_path` (session registration; DuckDB writes Delta). `inspect` is unsupported everywhere
+   until task 6.3.
+6. **Model rules for catalogs (T-14)**: `unimplemented` support has no operations or formats;
+   supported operations need evidence; `live_qualified` needs observed engine-visible snapshot
+   identity and schema. Unknown provider IDs declared by third-party specs are reported with kind
+   `unknown`.
+7. **No descriptor version bump**: `EngineDescriptor.catalogs` is an optional field defaulting to
+   `()`, read compatibly from older descriptors; `EngineSpec.catalogs` defaults to `()` so
+   existing third-party specs keep working. `_Serializable.to_json()` now serializes through
+   `to_dict()` so derived keys (cell `failing_ids`, `full_suite`) appear in both.

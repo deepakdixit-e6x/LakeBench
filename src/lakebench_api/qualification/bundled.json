@@ -1,0 +1,3074 @@
+{
+  "cells": [
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "clickhouse",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "clickhouse",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "clickhouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "clickhouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          },
+          {
+            "checked": 43,
+            "data": "empty canonical schema",
+            "failing_ids": [],
+            "kind": "plan",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          },
+          {
+            "checked": 43,
+            "data": "100-row sample",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "clickhouse/clickhouse-server:26.8.52.10 in Docker, clickhouse-connect 1.13.0",
+        "lakebench_commit": "e52f0a2",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Results were not compared with a reference.",
+        "references": [
+          "tests/integration/test_clickhouse_live.py",
+          "docs/engines/clickhouse/README.md"
+        ],
+        "scale": "committed 100-row ClickBench sample"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [],
+        "date": "2026-12-02",
+        "environment": "adapter declares SUPPORTS_LOAD = True; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Load is implemented by the upstream adapter but was never run in this fork; no load evidence exists. Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "datafusion",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "datafusion",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "datafusion",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "local_parquet",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "datafusion",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          },
+          {
+            "checked": 43,
+            "data": "empty canonical schema",
+            "failing_ids": [],
+            "kind": "plan",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          },
+          {
+            "checked": 43,
+            "data": "empty canonical schema",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "datafusion 54.0.0 embedded (deltalake 1.6.2), local filesystem",
+        "lakebench_commit": "2ff58a7",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Not run on real data.",
+        "references": [
+          "tests/test_datafusion_engine.py",
+          "docs/engines/datafusion/README.md"
+        ],
+        "scale": "empty canonical schema"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_parquet",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 1,
+            "data": "ClickBench 100-row sample",
+            "failing_ids": [],
+            "kind": "load",
+            "notes": "Inferred: the load phase of the same load_and_query run, after which every query passed.",
+            "passed": 1,
+            "total": 1
+          }
+        ],
+        "date": "2026-09-15",
+        "environment": "DuckDB embedded, local filesystem (upstream integration suite)",
+        "lakebench_commit": "9ffd079",
+        "lakebench_version": "2.0.0",
+        "notes": "Load phase of the upstream load_and_query run.",
+        "references": [
+          "tests/integration/test_duckdb.py",
+          "reports/coverage/duckdb.md"
+        ],
+        "scale": "ClickBench 100-row sample"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_delta",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          },
+          {
+            "checked": 1,
+            "data": "ClickBench 100-row sample",
+            "failing_ids": [],
+            "kind": "load",
+            "notes": "Inferred: the load phase of the same load_and_query run, after which every query passed.",
+            "passed": 1,
+            "total": 1
+          },
+          {
+            "checked": 43,
+            "data": "ClickBench 100-row sample",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-09-15",
+        "environment": "DuckDB embedded, local filesystem (upstream integration suite)",
+        "lakebench_commit": "9ffd079",
+        "lakebench_version": "2.0.0",
+        "notes": "Upstream LakeBench 2.0.0 run; not re-run on the e6 execution runner. Results were not compared with a reference.",
+        "references": [
+          "tests/integration/test_duckdb.py",
+          "reports/coverage/duckdb.md"
+        ],
+        "scale": "ClickBench 100-row sample"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_delta",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "local_delta",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          },
+          {
+            "checked": 43,
+            "data": "ClickBench 100-row sample",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-09-15",
+        "environment": "DuckDB embedded, local filesystem (upstream integration suite)",
+        "lakebench_commit": "9ffd079",
+        "lakebench_version": "2.0.0",
+        "notes": "Query phase of the upstream load_and_query run (tables registered from local Delta).",
+        "references": [
+          "tests/integration/test_duckdb.py",
+          "reports/coverage/duckdb.md"
+        ],
+        "scale": "ClickBench 100-row sample"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_delta",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "e6data",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "e6data",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "e6data",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_e6data_engine.py, tests/test_native_sessions.py). Never run against an e6data cluster.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "e6data",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_e6data_engine.py, tests/test_native_sessions.py). Never run against an e6data cluster.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "snowflake",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "snowflake",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "snowflake",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_snowflake_engine.py); no Snowflake account. Never run against Snowflake.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "snowflake",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_snowflake_engine.py); no Snowflake account. Never run against Snowflake.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "starburst_galaxy",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "starburst_galaxy",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "starburst_galaxy",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Shares the Trino adapter, but Trino evidence does not transfer: no Galaxy account. Unit-tested with a fake client only.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "starburst_galaxy",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Shares the Trino adapter, but Trino evidence does not transfer: no Galaxy account. Unit-tested with a fake client only.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "trino",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "trino",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "trino",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "trino",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          },
+          {
+            "checked": 43,
+            "data": "empty canonical table (EXPLAIN)",
+            "failing_ids": [
+              "q19",
+              "q29",
+              "q37",
+              "q38",
+              "q39",
+              "q40",
+              "q41",
+              "q42",
+              "q43"
+            ],
+            "kind": "plan",
+            "notes": "COLUMN_NOT_FOUND GROUP BY on a SELECT alias (q19, q29); TYPE_MISMATCH EventDate vs string literals (q37-q43).",
+            "passed": 34,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "trinodb/trino:483 in Docker, trino client 0.340.0",
+        "lakebench_commit": "953bd3a",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Planned only; not executed on data.",
+        "references": [
+          "tests/integration/test_trino_live.py",
+          "docs/engines/trino/README.md"
+        ],
+        "scale": "empty canonical schema"
+      },
+      "failing_ids": [
+        "q19",
+        "q29",
+        "q37",
+        "q38",
+        "q39",
+        "q40",
+        "q41",
+        "q42",
+        "q43"
+      ],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "clickhouse",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "clickhouse",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "datafusion",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "datafusion",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 409,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 409,
+            "total": 409
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_memory",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 409,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 409,
+            "total": 409
+          },
+          {
+            "checked": 409,
+            "data": "empty canonical schema (251 tables, no rows)",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 409,
+            "total": 409
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "DuckDB embedded, in-memory tables from the canonical DuckDB DDL",
+        "lakebench_commit": "b6ba7e0",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "No dbOlympics dataset was available: results were only compared where the pinned reference is empty. Delta-backed DuckDB tables were not used.",
+        "references": [
+          "tests/test_dbolympics_runner_path.py",
+          "docs/benchmarks/dbolympics.md"
+        ],
+        "scale": "empty canonical schema"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "engine_memory",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "e6data",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 409,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 409,
+            "total": 409
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_e6data_engine.py, tests/test_native_sessions.py). Never run against an e6data cluster.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "e6data",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 409,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 409,
+            "total": 409
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered with the dbOlympics e6data profile. Adapter unit-tested with a fake connector (tests/test_e6data_engine.py, tests/test_native_sessions.py). Never run against an e6data cluster.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering",
+          "docs/query-normalization/dbolympics.md"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "snowflake",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "snowflake",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "starburst_galaxy",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "starburst_galaxy",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "trino",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "trino",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "clickhouse",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "clickhouse",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "clickhouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "clickhouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          },
+          {
+            "checked": 103,
+            "data": "empty canonical schema",
+            "failing_ids": [
+              "q47",
+              "q57",
+              "q66",
+              "q75"
+            ],
+            "kind": "plan",
+            "notes": "q47/q57 UNKNOWN_IDENTIFIER, q66 ILLEGAL_AGGREGATION, q75 ILLEGAL_TYPE_OF_ARGUMENT.",
+            "passed": 99,
+            "total": 103
+          },
+          {
+            "checked": 103,
+            "data": "SF0.01",
+            "failing_ids": [
+              "q47",
+              "q57",
+              "q66",
+              "q75",
+              "q90"
+            ],
+            "kind": "execute",
+            "notes": "q90 raises ILLEGAL_DIVISION at SF0.01 (data dependent).",
+            "passed": 98,
+            "total": 103
+          },
+          {
+            "checked": 103,
+            "data": "SF0.01 vs DuckDB",
+            "failing_ids": [
+              "q11",
+              "q17",
+              "q2",
+              "q20",
+              "q27",
+              "q36",
+              "q47",
+              "q49",
+              "q57",
+              "q59",
+              "q66",
+              "q75",
+              "q78",
+              "q90",
+              "q98"
+            ],
+            "kind": "compare",
+            "notes": "81 exact and 7 within float tolerance. Decimal division truncation (q2, q11, q20, q49, q59, q78, q98), stddevSamp of one value is nan (q17), ROLLUP over empty input has no grand total (q27, q36), plus the execute failures.",
+            "passed": 88,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "clickhouse/clickhouse-server:26.8.52.10 in Docker, clickhouse-connect 1.13.0",
+        "lakebench_commit": "e52f0a2",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Not qualified on ClickHouse Cloud or at large scale factors.",
+        "references": [
+          "tests/integration/test_clickhouse_live.py",
+          "docs/engines/clickhouse/README.md"
+        ],
+        "scale": "SF0.01 (DuckDB dsdgen) in MergeTree tables"
+      },
+      "failing_ids": [
+        "q11",
+        "q17",
+        "q2",
+        "q20",
+        "q27",
+        "q36",
+        "q47",
+        "q49",
+        "q57",
+        "q59",
+        "q66",
+        "q75",
+        "q78",
+        "q90",
+        "q98"
+      ],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [],
+        "date": "2026-12-02",
+        "environment": "adapter declares SUPPORTS_LOAD = True; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Load is implemented by the upstream adapter but was never run in this fork; no load evidence exists. Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "datafusion",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "datafusion",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "datafusion",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "local_parquet",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "datafusion",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          },
+          {
+            "checked": 103,
+            "data": "empty canonical schema",
+            "failing_ids": [],
+            "kind": "plan",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          },
+          {
+            "checked": 103,
+            "data": "empty canonical schema",
+            "failing_ids": [
+              "q90"
+            ],
+            "kind": "execute",
+            "notes": "q90 raises 'Divide by zero' because both scalar-subquery counts are 0 on empty data; real data at any advertised scale has rows.",
+            "passed": 102,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "datafusion 54.0.0 embedded (deltalake 1.6.2), local filesystem",
+        "lakebench_commit": "2ff58a7",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Not run on real data.",
+        "references": [
+          "tests/test_datafusion_engine.py",
+          "docs/engines/datafusion/README.md"
+        ],
+        "scale": "empty canonical schema"
+      },
+      "failing_ids": [
+        "q90"
+      ],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_parquet",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 24,
+            "data": "TPC-DS SF0.1 Parquet input",
+            "failing_ids": [],
+            "kind": "load",
+            "notes": "Inferred: the load phase of the same load_and_query run, after which every query passed.",
+            "passed": 24,
+            "total": 24
+          }
+        ],
+        "date": "2026-09-15",
+        "environment": "DuckDB embedded, local filesystem (upstream integration suite)",
+        "lakebench_commit": "9ffd079",
+        "lakebench_version": "2.0.0",
+        "notes": "Load phase of the upstream load_and_query run.",
+        "references": [
+          "tests/integration/test_duckdb.py",
+          "reports/coverage/duckdb.md"
+        ],
+        "scale": "TPC-DS SF0.1 Parquet input"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_delta",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          },
+          {
+            "checked": 24,
+            "data": "TPC-DS SF0.1 Parquet input",
+            "failing_ids": [],
+            "kind": "load",
+            "notes": "Inferred: the load phase of the same load_and_query run, after which every query passed.",
+            "passed": 24,
+            "total": 24
+          },
+          {
+            "checked": 103,
+            "data": "TPC-DS SF0.1 Parquet input",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-09-15",
+        "environment": "DuckDB embedded, local filesystem (upstream integration suite)",
+        "lakebench_commit": "9ffd079",
+        "lakebench_version": "2.0.0",
+        "notes": "Upstream LakeBench 2.0.0 run; not re-run on the e6 execution runner. Results were not compared with a reference.",
+        "references": [
+          "tests/integration/test_duckdb.py",
+          "reports/coverage/duckdb.md"
+        ],
+        "scale": "TPC-DS SF0.1 Parquet input"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_delta",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "local_delta",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          },
+          {
+            "checked": 103,
+            "data": "TPC-DS SF0.1 Parquet input",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-09-15",
+        "environment": "DuckDB embedded, local filesystem (upstream integration suite)",
+        "lakebench_commit": "9ffd079",
+        "lakebench_version": "2.0.0",
+        "notes": "Query phase of the upstream load_and_query run (tables registered from local Delta).",
+        "references": [
+          "tests/integration/test_duckdb.py",
+          "reports/coverage/duckdb.md"
+        ],
+        "scale": "TPC-DS SF0.1 Parquet input"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_delta",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "e6data",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "e6data",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "e6data",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_e6data_engine.py, tests/test_native_sessions.py). Never run against an e6data cluster.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "e6data",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_e6data_engine.py, tests/test_native_sessions.py). Never run against an e6data cluster.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "snowflake",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "snowflake",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "snowflake",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_snowflake_engine.py); no Snowflake account. Never run against Snowflake.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "snowflake",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_snowflake_engine.py); no Snowflake account. Never run against Snowflake.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "starburst_galaxy",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "starburst_galaxy",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "starburst_galaxy",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Shares the Trino adapter, but Trino evidence does not transfer: no Galaxy account. Unit-tested with a fake client only.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "starburst_galaxy",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Shares the Trino adapter, but Trino evidence does not transfer: no Galaxy account. Unit-tested with a fake client only.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "trino",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "trino",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "trino",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "trino",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          },
+          {
+            "checked": 103,
+            "data": "empty canonical tables (EXPLAIN)",
+            "failing_ids": [
+              "q16",
+              "q32",
+              "q36",
+              "q58",
+              "q70",
+              "q83",
+              "q86",
+              "q92",
+              "q94",
+              "q95"
+            ],
+            "kind": "plan",
+            "notes": "TYPE_MISMATCH string literal vs DATE (q16, q32, q58, q83, q92, q94, q95); INVALID_ARGUMENTS ORDER BY on a grouping() alias (q36, q70, q86).",
+            "passed": 93,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "trinodb/trino:483 in Docker, trino client 0.340.0",
+        "lakebench_commit": "953bd3a",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Planned only; not executed on data.",
+        "references": [
+          "tests/integration/test_trino_live.py",
+          "docs/engines/trino/README.md"
+        ],
+        "scale": "empty canonical schema"
+      },
+      "failing_ids": [
+        "q16",
+        "q32",
+        "q36",
+        "q58",
+        "q70",
+        "q83",
+        "q86",
+        "q92",
+        "q94",
+        "q95"
+      ],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "clickhouse",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "clickhouse",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "clickhouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "clickhouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 22,
+            "data": "empty canonical schema",
+            "failing_ids": [],
+            "kind": "plan",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 22,
+            "data": "SF0.01",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 22,
+            "data": "SF0.01 vs DuckDB",
+            "failing_ids": [
+              "q8"
+            ],
+            "kind": "compare",
+            "notes": "q1 within float tolerance. q8: Decimal/Decimal truncates to the dividend's scale (matches only after truncating DuckDB's ratio).",
+            "passed": 21,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "clickhouse/clickhouse-server:26.8.52.10 in Docker, clickhouse-connect 1.13.0",
+        "lakebench_commit": "e52f0a2",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Not qualified on ClickHouse Cloud or at large scale factors.",
+        "references": [
+          "tests/integration/test_clickhouse_live.py",
+          "docs/engines/clickhouse/README.md"
+        ],
+        "scale": "SF0.01 (DuckDB dbgen) in MergeTree tables"
+      },
+      "failing_ids": [
+        "q8"
+      ],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [],
+        "date": "2026-12-02",
+        "environment": "adapter declares SUPPORTS_LOAD = True; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Load is implemented by the upstream adapter but was never run in this fork; no load evidence exists. Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "databricks_sql_warehouse",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter session unit-tested with a fake connector (tests/test_native_sessions.py). Never run against a Databricks SQL warehouse in this fork.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "datafusion",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "datafusion",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "datafusion",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "local_parquet",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "datafusion",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 3,
+            "data": "small random TPC-H Delta tables",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "q1, q6, q12 through run(mode='query') with the delta_table_provider and arrow_dataset providers; identical results across providers.",
+            "passed": 3,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "datafusion 54.0.0 embedded (deltalake 1.6.2), local filesystem",
+        "lakebench_commit": "2ff58a7",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Only three queries ran on Delta tables.",
+        "references": [
+          "tests/test_datafusion_engine.py",
+          "docs/engines/datafusion/README.md"
+        ],
+        "scale": "small random TPC-H data"
+      },
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_delta",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "datafusion",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 22,
+            "data": "empty canonical schema",
+            "failing_ids": [],
+            "kind": "plan",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 22,
+            "data": "empty canonical schema",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 4,
+            "data": "small random TPC-H tables",
+            "failing_ids": [],
+            "kind": "compare",
+            "notes": "q1, q3, q6, q12 match DuckDB exactly (AVG within 1e-6).",
+            "passed": 4,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "datafusion 54.0.0 embedded (deltalake 1.6.2), local filesystem",
+        "lakebench_commit": "2ff58a7",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Results and timings at real scale factors are not qualified.",
+        "references": [
+          "tests/test_datafusion_engine.py",
+          "docs/engines/datafusion/README.md"
+        ],
+        "scale": "empty canonical schema; small random TPC-H data for comparisons"
+      },
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_parquet",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 8,
+            "data": "TPC-H SF0.1 Parquet input",
+            "failing_ids": [],
+            "kind": "load",
+            "notes": "Inferred: the load phase of the same load_and_query run, after which every query passed.",
+            "passed": 8,
+            "total": 8
+          }
+        ],
+        "date": "2026-09-15",
+        "environment": "DuckDB embedded, local filesystem (upstream integration suite)",
+        "lakebench_commit": "9ffd079",
+        "lakebench_version": "2.0.0",
+        "notes": "Load phase of the upstream load_and_query run.",
+        "references": [
+          "tests/integration/test_duckdb.py",
+          "reports/coverage/duckdb.md"
+        ],
+        "scale": "TPC-H SF0.1 Parquet input"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_delta",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 8,
+            "data": "TPC-H SF0.1 Parquet input",
+            "failing_ids": [],
+            "kind": "load",
+            "notes": "Inferred: the load phase of the same load_and_query run, after which every query passed.",
+            "passed": 8,
+            "total": 8
+          },
+          {
+            "checked": 22,
+            "data": "TPC-H SF0.1 Parquet input",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-09-15",
+        "environment": "DuckDB embedded, local filesystem (upstream integration suite)",
+        "lakebench_commit": "9ffd079",
+        "lakebench_version": "2.0.0",
+        "notes": "Upstream LakeBench 2.0.0 run; not re-run on the e6 execution runner. Results were not compared with a reference.",
+        "references": [
+          "tests/integration/test_duckdb.py",
+          "reports/coverage/duckdb.md"
+        ],
+        "scale": "TPC-H SF0.1 Parquet input"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_delta",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "local_delta",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "duckdb",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 22,
+            "data": "TPC-H SF0.1 Parquet input",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-09-15",
+        "environment": "DuckDB embedded, local filesystem (upstream integration suite)",
+        "lakebench_commit": "9ffd079",
+        "lakebench_version": "2.0.0",
+        "notes": "Query phase of the upstream load_and_query run (tables registered from local Delta).",
+        "references": [
+          "tests/integration/test_duckdb.py",
+          "reports/coverage/duckdb.md"
+        ],
+        "scale": "TPC-H SF0.1 Parquet input"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "local_delta",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "e6data",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "e6data",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "e6data",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_e6data_engine.py, tests/test_native_sessions.py). Never run against an e6data cluster.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "e6data",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_e6data_engine.py, tests/test_native_sessions.py). Never run against an e6data cluster.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "snowflake",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "snowflake",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "snowflake",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_snowflake_engine.py); no Snowflake account. Never run against Snowflake.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "snowflake",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Adapter unit-tested with a fake connector (tests/test_snowflake_engine.py); no Snowflake account. Never run against Snowflake.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "starburst_galaxy",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "starburst_galaxy",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "starburst_galaxy",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Shares the Trino adapter, but Trino evidence does not transfer: no Galaxy account. Unit-tested with a fake client only.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "starburst_galaxy",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Shares the Trino adapter, but Trino evidence does not transfer: no Galaxy account. Unit-tested with a fake client only.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "trino",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "trino",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "trino",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "cd11247",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "trino",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 22,
+            "data": "TPC-H tiny",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 10,
+            "data": "TPC-H tiny vs DuckDB",
+            "failing_ids": [],
+            "kind": "compare",
+            "notes": "q1, q3, q5, q6, q10, q12, q13, q14, q16, q19 match (decimal AVG/division at Trino's scale).",
+            "passed": 10,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-02",
+        "environment": "trinodb/trino:483 in Docker, trino client 0.340.0",
+        "lakebench_commit": "953bd3a",
+        "lakebench_version": "2.2.0+e6.1",
+        "notes": "Galaxy is a separate engine ID and is not covered by this evidence.",
+        "references": [
+          "tests/integration/test_trino_live.py",
+          "docs/engines/trino/README.md"
+        ],
+        "scale": "TPC-H tiny copied into canonical tables in the memory catalog"
+      },
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    }
+  ],
+  "format": "lakebench.qualification/1"
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from ..catalogs import CatalogEvidence, engine_native_support
 from ..config_schema import AuthAlternative, ConfigField, ConfigIssue, ConfigSchema
 from ..descriptors import EngineCapabilities
 from ..registry import EngineSpec
@@ -236,6 +237,20 @@ def build(engine_class: type, config: Mapping[str, Any]):
     )
 
 
+CATALOGS = (
+    engine_native_support(
+        CONFIG,
+        state="rendered",
+        evidence=CatalogEvidence(
+            date="2026-12-02",
+            environment="Snowflake adapter unit tests with a fake connector",
+            notes="Unit tests with a fake connector only; no Snowflake account or cluster was available. Establishes the adapter contract, not catalog access.",
+            references=("tests/test_snowflake_engine.py", "docs/engines/snowflake/README.md"),
+        ),
+    ),
+)
+
+
 SPEC = EngineSpec(
     engine_id="snowflake",
     spec_version=1,
@@ -258,4 +273,5 @@ SPEC = EngineSpec(
         cancellation="native",
     ),
     build=build,
+    catalogs=CATALOGS,
 )
