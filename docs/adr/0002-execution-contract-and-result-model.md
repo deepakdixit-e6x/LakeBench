@@ -304,3 +304,11 @@ row only after validation status is known (LB-VAL-05). Validation methods themse
   `CancelOutcome` (e.g. `already_completed`).
 - **DuckDB cancel race**: DuckDB clears an interrupt issued before a query starts, so the handle
   also enforces a pending cancel before execution and between batches.
+- **ClickHouse (task 5.4)**: the query ID is generated client-side (uuid4) and sent as
+  `query_id`, so it is known at submit. `query_arrow_stream` blocks until the first block,
+  so it runs on `ThreadedExecuteHandle`. Cancel is `KILL QUERY WHERE query_id = ... SYNC`
+  from a separate client; it reports `confirmed` only for `kill_status = finished`.
+  `ThreadedExecuteHandle`'s `cancel` callable may therefore return a `CancelOutcome`
+  (any other value still means `requested`). Settings are per-query (no server session
+  state to restore); `join_use_nulls=1` and `group_by_use_nulls=1` are defaults for
+  standard SQL results. Locally qualified in Docker, not against ClickHouse Cloud.

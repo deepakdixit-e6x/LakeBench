@@ -38,7 +38,8 @@ class ThreadedExecuteHandle:
     - `fetch()`: iterator of result batches, called after `execute()` returns.
     - `cancel(native_id)`: requests server-side cancellation; safe from another thread.
       With `cancel_needs_id=False` it is called even when no ID is known. It may return
-      a `CancelOutcome`; any other return value means `requested`.
+      a `CancelOutcome` when the SDK reports what happened (e.g. termination confirmed);
+      any other return value is reported as `REQUESTED`.
     - `id_from_result(value)`: optional; extracts the ID from `execute()`'s return value.
     - `close()`: releases the cursor/handle.
     - `classify(error, native_id)`: optional mapping of SDK errors to `ExecutionError`.

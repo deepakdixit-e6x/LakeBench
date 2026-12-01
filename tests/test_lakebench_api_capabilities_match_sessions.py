@@ -23,6 +23,10 @@ def _session_info(engine_id):
         session.close()
         assert info.engine_id == engine_id  # each profile reports its own identity
         return info
+    if engine_id == "clickhouse":
+        from tests.test_clickhouse_engine import FakeClient, _engine
+
+        return _engine(FakeClient()).open_session().session_info
     if engine_id == "datafusion":
         pytest.importorskip("datafusion")
         import tempfile
@@ -42,7 +46,8 @@ def _session_info(engine_id):
 
 
 @pytest.mark.parametrize(
-    "engine_id", ["e6data", "databricks_sql_warehouse", "duckdb", "datafusion", "trino", "starburst_galaxy"]
+    "engine_id",
+    ["e6data", "databricks_sql_warehouse", "duckdb", "datafusion", "clickhouse", "trino", "starburst_galaxy"],
 )
 def test_declared_capabilities_match_session_info(engine_id):
     from lakebench_api import describe_engines

@@ -21,6 +21,15 @@ uv sync --group dev --extra duckdb --extra tpch_datagen --extra tpcds_datagen
 uv run pytest tests/integration/test_duckdb.py -v -s
 ```
 
+### ClickHouse (live server)
+Needs a running ClickHouse server; skipped unless `LAKEBENCH_CLICKHOUSE_URL` is set. Data is generated with DuckDB's `tpch`/`tpcds` extensions.
+```bash
+scripts/clickhouse_local.sh start
+uv sync --group dev --extra clickhouse --extra duckdb
+LAKEBENCH_CLICKHOUSE_URL=http://lakebench:lakebench@localhost:18123 uv run pytest tests/integration/test_clickhouse_live.py -v -s
+scripts/clickhouse_local.sh stop
+```
+
 ### Daft
 > Unsupported as of LakeBench 2.0.0 and excluded from CI: Daft cannot read the Arrow `Utf8View` the TPC generators emit, so every TPC-H, TPC-DS, and ELTBench table fails to load. The tests are skipped unless you opt in, so support can be re-checked in one command once Daft handles the type.
 ```bash
