@@ -56,9 +56,9 @@ SPEC = EngineSpec(
         supports_load=True,
         supports_registration=True,
         registration_scope="session",
-        streaming="buffered",
+        streaming="batches",
         native_query_handle="none",
-        cancellation="none",
+        cancellation="native",
     ),
     build=build,
 )
