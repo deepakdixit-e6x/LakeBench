@@ -89,10 +89,6 @@ class JobError(ValueError):
     """The job file is invalid; nothing was run."""
 
 
-class _StopNow(BaseException):
-    """Raised from the signal handler outside the query phase."""
-
-
 def resolve_env_refs(value: Any, environ: Mapping[str, str], secrets: list) -> Any:
     """Replaces `{"$env": "NAME"}` with the environment value and remembers it as a secret."""
     if isinstance(value, Mapping):
@@ -320,18 +316,6 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Mapping[str, st
             in_query_phase["active"] = False
         observer(event)
 
-    def on_signal(signum, frame):
-        name = signal.Signals(signum).name
-        first = not token.cancelled
-        token.cancel(f"signal {name}")
-        if first and in_query_phase["active"]:
-            return  # the runner cancels the running query and finishes cleanly
-        raise _StopNow(name)
-
-    for name in ("SIGTERM", "SIGINT"):
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), on_signal)
-
     def write_result(payload) -> int:
         text = json.dumps(payload, sort_keys=True, indent=2) + "\n"
         try:
@@ -340,32 +324,66 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Mapping[str, st
                     handle.write(text)
             else:
                 sys.stdout.write(text)
+                sys.stdout.flush()
         except OSError as error:
             print(f"Runner error: could not write result: {error}", file=sys.stderr)
             return EXIT_RUNNER_ERROR
         return EXIT_CODES.get(payload["outcome"], EXIT_RUNNER_ERROR)
 
-    try:
-        result = run_job(job, observer=tracking_observer, cancellation=token, environ=environ)
-    except _StopNow as stop:
-        print(f"Stopped by signal {stop} outside the query phase.", file=sys.stderr)
-        return write_result(
+    def stop_now(name: str) -> None:
+        # Signal handlers run on the main thread, which only waits for the worker, so this
+        # runs promptly even while the engine SDK blocks the worker in native code.
+        print(f"Stopped by signal {name} outside the query phase or on a repeated signal.", file=sys.stderr)
+        observer.close()
+        code = write_result(
             {
                 "schema": RESULT_SCHEMA,
                 "engine_id": job["engine"]["id"],
                 "outcome": "cancelled",
-                "cancel_reason": f"signal {stop}",
+                "cancel_reason": f"signal {name}",
                 "run": None,
             }
         )
-    except (JobError, ConfigError) as error:
+        os._exit(code)
+
+    def on_signal(signum, frame):
+        name = signal.Signals(signum).name
+        first = not token.cancelled
+        token.cancel(f"signal {name}")
+        if first and in_query_phase["active"]:
+            return  # the runner cancels the running query and finishes cleanly
+        stop_now(name)
+
+    outcome: dict = {}
+
+    def work():
+        try:
+            outcome["result"] = run_job(job, observer=tracking_observer, cancellation=token, environ=environ)
+        except BaseException as error:  # re-raised on the main thread
+            outcome["error"] = error
+
+    worker = threading.Thread(target=work, name="lakebench-job", daemon=True)
+    handlers = {}
+    for name in ("SIGTERM", "SIGINT"):
+        if hasattr(signal, name):
+            handlers[name] = signal.signal(getattr(signal, name), on_signal)
+    try:
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.1)
+    finally:
+        for name, previous in handlers.items():
+            signal.signal(getattr(signal, name), previous)
+        observer.close()
+
+    error = outcome.get("error")
+    if isinstance(error, (JobError, ConfigError)):
         print(f"Invalid job: {_scrub(str(error), secrets)}", file=sys.stderr)
         return EXIT_INVALID_JOB
-    except Exception as error:  # report, never leak secrets
+    if error is not None:  # report, never leak secrets
         print(f"Runner error: {_scrub(f'{type(error).__name__}: {error}', secrets)}", file=sys.stderr)
         return EXIT_RUNNER_ERROR
-    finally:
-        observer.close()
+    result = outcome["result"]
     return write_result(result)
 
 
