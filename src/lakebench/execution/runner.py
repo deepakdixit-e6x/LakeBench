@@ -215,8 +215,8 @@ class WorkloadRunner:
                         attempt=attempt,
                         payload=final.to_dict(),
                     )
-                    if final.status != "failed" or self._cancelled():
-                        break  # never retry success, timeouts, cancellation or unknown outcomes
+                    if final.status != "failed" or self._cancelled() or query.render_error is not None:
+                        break  # never retry success, timeouts, cancellation, unknown outcomes or render errors
                 if final.status == "cancelled" or self._cancelled():
                     outcome = "cancelled"
                     not_attempted = _labels(schedule[index + 1 :])
@@ -297,6 +297,8 @@ class WorkloadRunner:
         start_ns = time.perf_counter_ns()
         try:
             try:
+                if query.render_error is not None:
+                    raise ExecutionError(query.render_error, category="unsupported")
                 handle = self.session.submit(query.sql, kind="query", tag=query.query_id, deadline=deadline)
                 native_id = getattr(handle, "native_id", None)
                 watcher.attach(handle)
@@ -410,7 +412,7 @@ class WorkloadRunner:
             cancel_outcome=cancel_outcome.value,
             submitted_at=submitted_at,
             completed_at=completed_at,
-            client_duration_ns=end_ns - start_ns - bookkeeping_ns,
+            client_duration_ns=None if query.render_error is not None else end_ns - start_ns - bookkeeping_ns,
             measurement_boundary=MEASUREMENT_BOUNDARY,
             capture_policy=self.plan.capture,
             row_count=row_count,
