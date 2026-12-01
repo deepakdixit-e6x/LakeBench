@@ -5,7 +5,6 @@ from __future__ import annotations
 import itertools
 import logging
 import re
-import threading
 import time
 import weakref
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
@@ -130,7 +129,6 @@ class TrinoQueryHandle(ThreadedExecuteHandle):
 
     def __init__(self, cursor, sql: str, kind: str, batch_rows: int, deadline: Optional[float]):
         self._cursor = cursor
-        self._stats_lock = threading.Lock()
 
         def fetch():
             rows = iter(cursor)
@@ -174,6 +172,14 @@ class TrinoQueryHandle(ThreadedExecuteHandle):
             if time.monotonic() >= give_up:
                 return CancelOutcome.UNKNOWN
             time.sleep(0.01)
+
+    def close(self) -> None:
+        # Idempotent: the session closes handles the runner may already have closed, and a
+        # second Cursor.close() would DELETE an already-cancelled query again.
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        super().close()
 
     def _stats(self) -> Mapping[str, Any]:
         try:
