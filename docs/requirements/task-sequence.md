@@ -134,6 +134,12 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-02: in progress: #13 DataFusion (5.1, review fixes underway); ClickHouse (5.4, tested
   against clickhouse-server in Docker). Then Trino/Galaxy (5.2) and Snowflake (5.3), which can only
   be tested with fakes until credentials exist.
+- 2026-12-02: 5.4 ClickHouse in review as #15 (`feature/clickhouse-engine`): query-only engine on
+  clickhouse-connect 1.13.0, client-side `query_id`, `KILL QUERY` cancellation, per-query
+  settings (`join_use_nulls`/`group_by_use_nulls` defaults), `lakebench_api` spec. Locally
+  qualified against clickhouse-server 26.8.52.10 in Docker (TPC-H 22/22; TPC-DS 99/103 plan;
+  ClickBench 43/43; known failures and result differences in `docs/engines/clickhouse`); not
+  qualified against ClickHouse Cloud. Code-review findings fixed with regression tests.
 - 2026-12-02: 5.3 Snowflake in review on `feature/snowflake-engine`: query-only adapter over
   snowflake-connector-python 4.8.0 (`execute_async` for the query ID on submit, status polling,
   `SYSTEM$CANCEL_QUERY`, result cache off by default, exact decimals). Not qualified: no
