@@ -43,7 +43,7 @@ CONFIG = ConfigSchema(
         ConfigField(
             "config_options",
             "object",
-            forbidden_keys=("datafusion.runtime.memory_limit",),
+            forbidden_keys=("datafusion.runtime.memory_limit", "datafusion.catalog.information_schema"),
             description="Additional datafusion.* configuration keys applied with SET.",
         ),
         ConfigField("cost_per_vcore_hour", "number", minimum=0, description="Cost per vCore hour."),
