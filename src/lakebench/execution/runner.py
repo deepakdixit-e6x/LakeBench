@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 #: Where client_duration_ns starts and stops; see ADR-0002 section 3.
 MEASUREMENT_BOUNDARY = "submit_to_results_drained_and_closed"
 
-_WATCH_INTERVAL_S = 0.05
+_WATCH_INTERVAL_S = 0.02
 
 
 @dataclass
@@ -41,9 +41,9 @@ class CapturedResult:
         """Captured rows as tuples, whether batches were Arrow record batches or row lists."""
         out: List[tuple] = []
         for batch in self.batches:
-            if hasattr(batch, "to_pylist"):
-                columns = batch.schema.names
-                out.extend(tuple(row[c] for c in columns) for row in batch.to_pylist())
+            if hasattr(batch, "columns") and hasattr(batch, "num_rows"):
+                # By position: duplicate column names (e.g. a.id, b.id) must not collapse.
+                out.extend(zip(*(column.to_pylist() for column in batch.columns)))
             else:
                 out.extend(tuple(row) for row in batch)
         return out
@@ -81,13 +81,14 @@ class _CancelWatcher:
             if remaining is not None and remaining <= 0:
                 self._fire("timeout")
                 return
+            if self.token is not None and self.token.cancelled:
+                self._fire("cancelled")
+                return
             wait = _WATCH_INTERVAL_S if remaining is None else min(_WATCH_INTERVAL_S, remaining)
-            if self.token is not None:
-                if self.token.wait(wait):
-                    self._fire("cancelled")
-                    return
-            else:
-                self._done.wait(wait)
+            # Waiting on _done (not the token) lets stop() return immediately; the token
+            # is checked every interval.
+            if self._done.wait(wait):
+                return
 
     def _fire(self, reason: str):
         with self._lock:
@@ -193,6 +194,19 @@ class WorkloadRunner:
                 for attempt in range(1, self.plan.max_attempts + 1):
                     final = self._attempt(query, phase, repetition, attempt, len(attempts) + 1)
                     attempts.append(final)
+                    if final.validation.duration_ns is not None:
+                        self.events.emit(
+                            "validation_completed",
+                            query_id=query.query_id,
+                            phase=phase,
+                            repetition=repetition,
+                            attempt=attempt,
+                            payload={
+                                "method": final.validation.method,
+                                "status": final.validation.status,
+                                "reference_id": final.validation.reference_id,
+                            },
+                        )
                     self.events.emit(
                         "attempt_completed",
                         query_id=query.query_id,
@@ -242,7 +256,9 @@ class WorkloadRunner:
                 },
             )
         except ObserverError:
-            result = _replace(result, outcome="failed", observer_errors=tuple(self.events.errors))
+            # A sink failure must not hide a cancellation or an earlier failure.
+            final_outcome = "failed" if outcome in ("completed", "completed_with_failures") else outcome
+            result = _replace(result, outcome=final_outcome, observer_errors=tuple(self.events.errors))
         return result
 
     # -- internals ----------------------------------------------------------------------
@@ -274,6 +290,8 @@ class WorkloadRunner:
         watcher = _CancelWatcher(self.cancellation, deadline)
         engine_timings: Dict[str, Optional[int]] = {}
         extensions: Dict[str, Dict[str, Any]] = {}
+        telemetry = None
+        bookkeeping_ns = 0
         submitted_at = _utcnow()
 
         start_ns = time.perf_counter_ns()
@@ -306,6 +324,14 @@ class WorkloadRunner:
                 native_id = getattr(handle, "native_id", None) or native_id
             finally:
                 if handle is not None:
+                    # Read engine metadata while the handle is open; excluded from the duration.
+                    t0 = time.perf_counter_ns()
+                    try:
+                        engine_timings = dict(handle.engine_timings() or {})
+                    except Exception:
+                        logger.warning("engine_timings() failed for %s", native_id, exc_info=True)
+                    telemetry = getattr(handle, "telemetry", None)
+                    bookkeeping_ns = time.perf_counter_ns() - t0
                     try:
                         handle.close()
                     except Exception:
@@ -322,10 +348,17 @@ class WorkloadRunner:
 
         cancel_outcome = watcher.outcome
         if status == "succeeded" and watcher.reason is not None:
-            if cancel_outcome in (CancelOutcome.CONFIRMED, CancelOutcome.REQUESTED, CancelOutcome.ALREADY_COMPLETED):
-                # The query finished before cancellation took effect (LB-CANCEL-04).
-                cancel_outcome = CancelOutcome.ALREADY_COMPLETED
-            if watcher.reason == "timeout":
+            if cancel_outcome in (CancelOutcome.CONFIRMED, CancelOutcome.REQUESTED):
+                # The engine accepted the cancel and the stream ended without an error: the
+                # result may be partial, so this is not a successful sample.
+                status = "timed_out" if watcher.reason == "timeout" else "cancelled"
+                error = ErrorInfo(
+                    "timeout" if watcher.reason == "timeout" else "cancelled",
+                    "Cancelled",
+                    "Query was cancelled; the result stream ended early.",
+                )
+            elif watcher.reason == "timeout":
+                # Completed (cancel unsupported, unknown, or it already finished) after the deadline.
                 extensions["lakebench"] = {"deadline_exceeded": True}
 
         row_count = captured.total_rows
@@ -334,14 +367,8 @@ class WorkloadRunner:
             row_count = reported
         if status != "succeeded":
             row_count = None if row_count == 0 else row_count
-        if handle is not None:
-            try:
-                engine_timings = dict(handle.engine_timings() or {})
-            except Exception:
-                logger.debug("engine_timings() failed for %s", native_id, exc_info=True)
-            telemetry = getattr(handle, "telemetry", None)
-            if telemetry:
-                extensions["engine"] = {str(k): str(v) for k, v in telemetry.items() if k not in ("query_id",)}
+        if telemetry:
+            extensions["engine"] = {str(k): str(v) for k, v in telemetry.items() if k not in ("query_id",)}
 
         validation = ValidationInfo(
             method="none",
@@ -349,7 +376,7 @@ class WorkloadRunner:
             reference_id=query.reference.reference_id if query.reference else None,
         )
         if status == "succeeded" and self.validator is not None:
-            validation = self._validate(query, captured, phase, repetition, attempt)
+            validation = self._validate(query, captured)
 
         info = self.session.session_info
         return AttemptRecord(
@@ -383,7 +410,7 @@ class WorkloadRunner:
             cancel_outcome=cancel_outcome.value,
             submitted_at=submitted_at,
             completed_at=completed_at,
-            client_duration_ns=end_ns - start_ns,
+            client_duration_ns=end_ns - start_ns - bookkeeping_ns,
             measurement_boundary=MEASUREMENT_BOUNDARY,
             capture_policy=self.plan.capture,
             row_count=row_count,
@@ -407,7 +434,7 @@ class WorkloadRunner:
             return "unknown", ErrorInfo(category, kind, detail, code)
         return "failed", ErrorInfo(category, kind, detail, code)
 
-    def _validate(self, query, captured, phase, repetition, attempt) -> ValidationInfo:
+    def _validate(self, query, captured) -> ValidationInfo:
         t0 = time.perf_counter_ns()
         try:
             result = self.validator(query, captured)
@@ -418,16 +445,7 @@ class WorkloadRunner:
                 reference_id=query.reference.reference_id if query.reference else None,
                 detail=redact(f"{type(exc).__name__}: {exc}", self.secrets),
             )
-        result = _replace(result, duration_ns=time.perf_counter_ns() - t0)
-        self.events.emit(
-            "validation_completed",
-            query_id=query.query_id,
-            phase=phase,
-            repetition=repetition,
-            attempt=attempt,
-            payload={"method": result.method, "status": result.status, "reference_id": result.reference_id},
-        )
-        return result
+        return _replace(result, duration_ns=time.perf_counter_ns() - t0)
 
 
 def _head(batch, rows: int):

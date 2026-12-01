@@ -604,3 +604,99 @@ def test_legacy_adapter_rejects_session_settings():
 def test_records_use_utc_timestamps():
     attempt = run(FakeSession(), workload("q1")).attempts[0]
     assert attempt.submitted_at.tzinfo == timezone.utc
+
+
+# --- regressions from code review ----------------------------------------------------------
+
+
+def test_raise_policy_on_validation_event_still_records_the_attempt():
+    def broken(event):
+        if event.type == "validation_completed":
+            raise IOError("sink down")
+
+    result = run(
+        FakeSession(),
+        workload("q1", "q2"),
+        RunPlan(observer_policy="raise"),
+        observer=broken,
+        validator=lambda q, c: ValidationInfo(method="row_count", status="passed"),
+    )
+    assert [a.query_id for a in result.attempts] == ["q1"]
+    assert result.attempts[0].validation.status == "passed"
+    assert result.not_attempted == ("measured:1:q2",)
+
+
+class QuietCancelHandle(FakeHandle):
+    """Ends the stream without raising after a confirmed cancel, as some SDKs do."""
+
+    def batches(self):
+        for rows in self.script.batches:
+            time.sleep(self.script.batch_delay)
+            if self.cancelled.is_set():
+                return
+            yield [(v,) for v in rows]
+
+
+def test_confirmed_cancel_with_quietly_ended_stream_is_not_a_success():
+    session = FakeSession()
+    session.submit = lambda sql, **kw: QuietCancelHandle(Script(batches=((1,), (2,), (3,)), batch_delay=0.1))
+    result = run(session, workload("q1"), RunPlan(query_timeout_s=0.05))
+    (attempt,) = result.attempts
+    assert attempt.status == "timed_out"
+    assert attempt.cancel_outcome == "confirmed"
+    assert result.outcome == "completed_with_failures"
+
+
+def test_captured_rows_keep_duplicate_column_names_by_position():
+    from lakebench.execution import CapturedResult
+
+    batch = pa.RecordBatch.from_arrays([pa.array([1, 2]), pa.array([10, 20])], names=["id", "id"])
+    assert CapturedResult(batches=[batch]).rows() == [(1, 10), (2, 20)]
+
+
+def test_legacy_adapter_reports_unsupported_cancellation_on_deadline():
+    class SlowEngine:
+        def execute_sql_query(self, query, context_decorator=None):
+            time.sleep(0.15)
+            return {"row_count": "1"}
+
+    result = run(open_session(SlowEngine()), workload("q1"), RunPlan(query_timeout_s=0.05))
+    (attempt,) = result.attempts
+    assert attempt.status == "succeeded"
+    assert attempt.cancel_outcome == "unsupported"
+    assert attempt.extensions["lakebench"]["deadline_exceeded"] is True
+
+
+def test_engine_timings_are_read_before_the_handle_is_closed():
+    class StrictHandle(FakeHandle):
+        def engine_timings(self):
+            if self.closed:
+                raise RuntimeError("cursor closed")
+            return {"execute_ns": 9}
+
+    session = FakeSession()
+    session.submit = lambda sql, **kw: StrictHandle(Script())
+    assert run(session, workload("q1")).attempts[0].engine_timings_ns == {"execute_ns": 9}
+
+
+def test_sink_failure_on_run_completed_does_not_hide_cancellation():
+    token = CancellationToken()
+    token.cancel()
+
+    def broken(event):
+        if event.type == "run_completed":
+            raise IOError("sink down")
+
+    result = run(FakeSession(), workload("q1"), RunPlan(observer_policy="raise"), observer=broken, cancellation=token)
+    assert result.outcome == "cancelled"
+    assert result.observer_errors
+
+
+def test_cancel_watcher_does_not_add_wall_time_per_attempt():
+    started = time.monotonic()
+    run(
+        FakeSession(default=Script(batches=())),
+        workload(*[f"q{i}" for i in range(30)]),
+        cancellation=CancellationToken(),
+    )
+    assert time.monotonic() - started < 0.5

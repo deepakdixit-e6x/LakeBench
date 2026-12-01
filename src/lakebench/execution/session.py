@@ -114,7 +114,9 @@ class CompletedQueryHandle:
         return iter(())
 
     def cancel(self) -> CancelOutcome:
-        return CancelOutcome.ALREADY_COMPLETED
+        # The legacy engine methods cannot be interrupted; by the time a handle exists the
+        # query is done, but cancellation was never possible, so report that.
+        return CancelOutcome.UNSUPPORTED
 
     def engine_timings(self) -> Dict[str, Optional[int]]:
         return {}
