@@ -14,6 +14,10 @@ def _session_info(engine_id):
         return _e6_engine(FakeE6Cursor()).open_session().session_info
     if engine_id == "databricks_sql_warehouse":
         return _dbsql_engine([FakeDbsqlCursor()]).open_session().session_info
+    if engine_id == "clickhouse":
+        from tests.test_clickhouse_engine import FakeClient, _engine
+
+        return _engine(FakeClient()).open_session().session_info
     duckdb = pytest.importorskip("duckdb")
     from lakebench.engines.duckdb import DuckDB
 
@@ -22,7 +26,7 @@ def _session_info(engine_id):
     return engine.open_session().session_info
 
 
-@pytest.mark.parametrize("engine_id", ["e6data", "databricks_sql_warehouse", "duckdb"])
+@pytest.mark.parametrize("engine_id", ["e6data", "databricks_sql_warehouse", "duckdb", "clickhouse"])
 def test_declared_capabilities_match_session_info(engine_id):
     from lakebench_api import describe_engines
 
