@@ -1,0 +1,118 @@
+# Benchmarking Service Work: Task Sequence
+
+Ordered tasks derived from [benchmarking-service.md](benchmarking-service.md), split per
+[upstream-split.md](upstream-split.md).
+
+Conventions:
+- One task = one `feature/*` branch cut from `e6-staging` = one PR into `e6-staging`. Nothing
+  targets `main` or upstream for now; upstream activity happens later (see last section).
+- **Upstream** column: `Yes` = upstreamable, `Maybe` = pitch upstream, `No` = e6-only. Every PR
+  description states this (see `.github/pull_request_template.md`).
+- `Yes`/`Maybe` tasks must stay free of e6-only code (registry, service package, runner scripts)
+  so they can later be cherry-picked onto `main` cleanly.
+- **Live** = needs a real cluster/credentials; everything else must be testable locally/in CI.
+
+## Phase 0: Setup
+
+| # | Task | Upstream | Depends | Done when |
+|---|---|---|---|---|
+| 0.1 | Commit requirements docs; push `e6-staging` | No | none | Branch on origin |
+| 0.2 | Baseline test run on `e6-staging` (`uv run pytest`); record failures/skips | No | 0.1 | Known-green baseline |
+| 0.3 | Packaging/version policy for staging builds (e.g. `X.Y.Z+e6.N`), `uv.lock` policy (no lock churn in upstream PRs) | No | 0.1 | Documented in README/docs |
+
+## Phase 1: Land existing work
+
+| # | Task | Upstream | Depends | Done when |
+|---|---|---|---|---|
+| 1.1 | PR `feature/e6data-query-runner` (`599e529`) → `e6-staging` | Yes | 0.1 | Merged; e6data tests pass |
+| 1.2 | Rebase dbOlympics (`f503ad5`) onto `e6-staging`, keeping it free of e6data dependency; move `run_e6data_dbolympics.py` to 1.3 | Yes | 0.1 | dbOlympics runs on DuckDB alone; PR merged |
+| 1.3 | e6data dbOlympics runner script | No | 1.1, 1.2 | Merged |
+
+## Phase 2: Core seams (L2, upstreamable)
+
+| # | Task | Req | Upstream | Depends | Tests |
+|---|---|---|---|---|---|
+| 2.1 | Monotonic timing: `perf_counter_ns` durations, UTC timestamps | LB-TIME-01/02 | Yes | 0.2 | Clock-skew unit test |
+| 2.2 | Per-instance run state; `timer.results` kept as compat shim | LB-EXEC-07 | Yes | 2.1 | T-04 |
+| 2.3 | Attempt status (success/error/timeout/cancelled/unknown), warm-up flag, repetition/attempt index, widen iteration column; legacy Delta mapping | LB-TIME-04/05, LB-OUT-05 | Yes | 2.2 | T-08 (legacy part) |
+| 2.4 | Native query ID in telemetry; remote engines report unknown compute | LB-EXEC-05 (partial), LB-TIME-06 | Yes | 2.3 | Unit tests per engine |
+| 2.5 | First-class query-only engines (no placeholder load/optimize/schema) | LB-META-06, LB-DATA-05 | Yes | 1.1 | e6data/DBSQL as query-only |
+| 2.6 | `on_query_complete` callback hook, outside timed boundary | LB-OUT-02/04 (minimal) | Yes | 2.3 | Slow callback doesn't change duration |
+| 2.7 | Custom SQL workload (`{id, sql, dialect}` records, dup/invalid rejection, unchecked status) | LB-WORK-01/02 | Yes | 2.3 | T-13 (partial) |
+
+## Phase 3: Service layer foundation (L1, private): parallel with Phase 2
+
+| # | Task | Req | Upstream | Depends | Tests |
+|---|---|---|---|---|---|
+| 3.1 | ADR: package location/name (e.g. `src/e6_lakebench_service`), public facade, type signatures | LB-EXEC-01, §API shape | No | 0.1 | Reviewed ADR |
+| 3.2 | Descriptor types + versioned deterministic JSON serialization | LB-META-02/03 | No | 3.1 | Round-trip tests |
+| 3.3 | Registry + lazy factory `create_engine(id, config)`; register existing engines without importing SDKs | LB-META-01/07, LB-EXT-03 | No | 3.2 | T-01, T-11 |
+| 3.4 | Config schemas: types/defaults/enums, auth alternatives, secret annotations, pre-session validation | LB-META-04 | No | 3.3 | T-12 |
+| 3.5 | Benchmark descriptors: counts (templates vs. variants), hashes, streams, gen/query/reference scales | LB-META-02, LB-DATA-02 | No | 3.2, 1.2 | Hashes stable vs. sources |
+| 3.6 | `describe_engines()` / `describe_benchmarks()` public API | LB-META-01 | No | 3.3–3.5 | T-01 in env with no extras |
+
+## Phase 4: Execution contract (L3)
+
+Contract lives in core `lakebench` (not the service package) so it stays upstreamable; the
+upstream pitch happens later.
+
+| # | Task | Req | Upstream | Depends | Tests |
+|---|---|---|---|---|---|
+| 4.0 | ADR: session contract (open/execute/stream/cancel/close), cancellation semantics | LB-EXEC-01, LB-CANCEL-* | Maybe | 2.3 | Reviewed ADR |
+| 4.1 | Session interface, result model v2, event stream (sequence, phase, native-handle event), observer failure policy | LB-EXEC-01..06, LB-OUT-01..04 | Maybe | 4.0, 2.6 | T-02 contract suite (fixture adapter), T-08, T-15 |
+| 4.2 | Cancellation token + deadlines; requested/confirmed/already-completed/unsupported/unknown | LB-CANCEL-01..05 | Maybe | 4.1 | T-03 |
+| 4.3 | e6data on contract: early query ID, drain all batches, cancel, cleanup | §e6data | Yes | 4.2, 1.1 | T-02 local; **Live** cancel |
+| 4.4 | DuckDB on contract: resources/threads/spill, registration profile, restore mutated settings | §DuckDB | Yes | 4.2 | T-02, T-03 (embedded) |
+| 4.5 | Databricks SQL warehouse on contract: statement ID, session settings, cancel | §DBSQL | Yes | 4.2 | T-02 local; **Live** |
+| 4.6 | `benchmark.run(mode, observer, cancellation)` facade; built-in and custom SQL share path | §API shape, LB-WORK-02 | No | 4.3–4.4, 2.7, 3.6 | T-13 |
+
+## Phase 5: New engines (L4, upstreamable engine + contract wiring)
+
+Each task: verify/pin SDK + licence, optional extra, dialect rules, render all advertised queries,
+contract suite. Engine code is upstreamable; its descriptor/config schema registration goes in a
+separate e6-only PR (or a clearly separated commit) so the engine can be cherry-picked alone.
+
+| # | Task | Upstream | Depends | Tests |
+|---|---|---|---|---|
+| 5.1 | DataFusion (embedded `SessionContext`; observable table provider; terminal execution in timing) | Yes | 4.1 | T-02, T-05, T-06 embedded |
+| 5.2 | Trino engine + Starburst Galaxy profile | Yes | 4.1 | T-02, T-05; **Live** Galaxy |
+| 5.3 | Snowflake (query-only; noninteractive auth; query tag) | Yes | 4.1 | T-02, T-05; **Live** |
+| 5.4 | ClickHouse (clickhouse-connect HTTP; query_id; settings) | Yes | 4.1 | T-02, T-05; **Live** |
+| 5.5 | Register 5.1–5.4 in service registry with config schemas | No | 3.4, 5.x | T-11, T-12 |
+
+## Phase 6: Data and validation (L5)
+
+| # | Task | Req | Upstream | Depends | Tests |
+|---|---|---|---|---|---|
+| 6.1 | Generation/preparation manifest; strict-reproducibility scale fallback policy | LB-DATA-01..04 | Maybe | 3.5 | T-07 |
+| 6.2 | Validation framework: methods, bounded capture from the timed run, ordered/unordered + tolerance, pre-sink validation | LB-VAL-01..05 | Maybe | 4.1 | dbOlympics refs SF1 pass |
+| 6.3 | Dataset schema/completeness/row-count checks; engine-visible table inspection | LB-DATA-03/06/07 | No | 4.1 | Evidence levels reported |
+| 6.4 | Catalog capability descriptors (UC OSS vs. managed UC, Iceberg REST), provider/snapshot provenance | LB-DATA-08/09 | No | 3.3 | T-14 |
+
+## Phase 7: Qualification and release (L6)
+
+| # | Task | Upstream | Depends | Tests |
+|---|---|---|---|---|
+| 7.1 | Qualification matrix model (benchmark × flavor × mode × storage; evidence states; external attach) | No | 3.6 | T-09 |
+| 7.2 | **Live** qualification: e6data, DuckDB, DataFusion first; then DBSQL, Snowflake, Galaxy, ClickHouse | No | 4.x, 5.x, 6.2 | T-06 |
+| 7.3 | Docker runner entrypoint (thin; events → JSONL); parity with plain script | No | 4.6 | T-10 |
+| 7.4 | Reproducible build from `e6-staging`; Python/SQLGlot/platform matrix; release tag | No | 7.1–7.3 | LB-EXT-04/05 |
+
+## Later: upstream activities
+
+Deferred. When started, cut branches from `main` and cherry-pick the merged `Yes`/`Maybe` PRs from
+`e6-staging` (the PR's "Upstreamable" section lists anything to strip). Suggested order:
+2.1/2.2 → 1.2 → 1.1 → 2.3–2.7 → 5.1 → 5.2–5.4; open an upstream issue before 4.0–4.2, 6.1, 6.2.
+
+## Critical path
+
+0.1 → 2.1 → 2.2 → 2.3 → 4.0 → 4.1 → 4.2 → (4.3/4.4/4.5, 5.x in parallel) → 4.6 → 6.2 → 7.2 → 7.4
+
+Phase 1 and Phase 3 run in parallel with Phase 2.
+
+## Progress log
+
+- 2026-12-01: 0.1 done (docs, PR template, CI triggers on `e6-staging`). 0.2 baseline on `main`
+  `3f32876`: ruff clean; 814 passed, 29 skipped, 2 failed locally. Both failures are in
+  `tests/test_tpc_native_format.py` and only occur on macOS arm64 (no bundled tpcgen-cli binary);
+  they pass on Linux CI.

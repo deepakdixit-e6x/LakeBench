@@ -4,6 +4,13 @@
 > [!TIP]
 > This repo uses [Conventional Commit conventions](https://www.conventionalcommits.org/en/v1.0.0/) - please try to rename your PR headline to match it.
 
+# Task and upstream status (e6-staging)
+
+- Task: <!-- e.g. 2.1 from docs/requirements/task-sequence.md -->
+- Requirements: <!-- e.g. LB-TIME-01, T-04 -->
+- Upstreamable: <!-- Yes | Maybe | No -->
+- Upstream notes: <!-- Yes/Maybe: anything to strip or split before an upstream PR. No: why it stays e6-only. -->
+
 # Why this change is needed
 
 Describe what issue this change is trying to address.
