@@ -258,3 +258,53 @@ def test_all_queries_execute_on_the_empty_canonical_duckdb_schema():
         assert engine.duckdb.execute("SELECT current_setting('integer_division')").fetchone() == (False,)
     finally:
         engine.duckdb.close()
+
+
+@pytest.mark.parametrize("stage", ["reference", "compare"])
+def test_validation_errors_are_recorded_and_do_not_stop_the_run(e6_engine, monkeypatch, stage):
+    cursor = e6_engine.connection.cursor.return_value.__enter__.return_value
+    cursor.fetchall_buffer.side_effect = lambda: iter([])
+    benchmark = DBOlympics(e6_engine, "test", query_list=["q001", "q002"], validate=True)
+
+    def fail_first(*args):
+        if fail_first.calls == 0:
+            fail_first.calls += 1
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")
+        return [] if stage == "compare" else original(*args)
+
+    fail_first.calls = 0
+    target = "reference_rows" if stage == "reference" else "compare_rows"
+    original = getattr(benchmark_module, target)
+    monkeypatch.setattr(benchmark_module, target, fail_first)
+    if stage == "reference":
+        monkeypatch.setattr(benchmark_module, "compare_rows", lambda expected, actual: [])
+
+    benchmark.run()
+
+    assert [row["test_item"] for row in benchmark.results] == ["q001", "q002"]
+    first = benchmark.results[0]
+    assert first["success"] is True
+    assert first["execution_telemetry"]["validation_status"] == "validation_error"
+    assert first["execution_telemetry"]["validation_error"].startswith("UnicodeDecodeError")
+    assert benchmark.results[1]["execution_telemetry"]["validation_status"] == "passed"
+    assert benchmark.timer.results == []
+
+
+def test_run_metadata_is_not_left_on_a_shared_engine(e6_engine):
+    cursor = e6_engine.connection.cursor.return_value.__enter__.return_value
+    cursor.fetchall_buffer.side_effect = lambda: iter([])
+    e6_engine.extended_engine_metadata = {"existing": "1"}
+    benchmark = DBOlympics(e6_engine, "test", query_list=["q001"])
+    assert e6_engine.extended_engine_metadata == {"existing": "1"}
+
+    benchmark.run()
+
+    assert benchmark.results[0]["engine_properties"]["dbolympics_snapshot"] == "through-2025-Q4"
+    assert e6_engine.extended_engine_metadata == {"existing": "1"}
+
+
+def test_nested_e6_operations_are_fully_rewritten():
+    sql = "SELECT {{add_minutes({{timestamp_midpoint(created_at, updated_at)}}, 5)}} FROM tenants"
+    rendered = render_query(sql, E6Data)
+    assert "DBO_" not in rendered
+    assert rendered.count("TIMESTAMP_ADD") == 2

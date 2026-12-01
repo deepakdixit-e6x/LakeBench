@@ -88,3 +88,13 @@ def test_wrong_column_schema_is_rejected_before_any_delta_write(tmp_path):
     pq.write_table(pa.table({"wrong_column": [1]}), tmp_path / "user_statuses" / "2025-Q4.parquet")
     with pytest.raises(ValueError, match="canonical dbOlympics schema"):
         prepare_delta_tables(str(tmp_path), str(tmp_path / "out"), table_list=["user_statuses"])
+
+
+def test_generator_accepts_path_and_rejects_a_file_target(tmp_path):
+    binary = tmp_path / "dbolympics"
+    binary.touch()
+    target = tmp_path / "not_a_dir"
+    target.write_text("x")
+    generator = DBOlympicsDataGenerator(str(binary), 1, target)
+    with pytest.raises(FileExistsError):
+        generator.run()

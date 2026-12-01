@@ -6,6 +6,8 @@ PACKAGE = "lakebench.benchmarks.dbolympics.resources"
 
 
 def resource_bytes(relative: str) -> bytes:
+    if hasattr(importlib.resources, "files"):  # Python 3.9+
+        return importlib.resources.files(PACKAGE).joinpath(relative).read_bytes()
     with importlib.resources.path(PACKAGE, "source_manifest.json") as manifest:
         return manifest.parent.joinpath(relative).read_bytes()
 

@@ -206,7 +206,12 @@ def _e6_operations(expression: exp.Expression) -> exp.Expression:
             return function("ARRAY_CONTAINS", b.copy(), a.copy())
         raise ValueError(f"Unknown internal dbOlympics operation: {node.name}")
 
-    return expression.transform(replace)
+    # transform() does not descend into a node it has just replaced, so nested
+    # operations need further passes until no internal DBO_* call remains.
+    while True:
+        expression = expression.transform(replace)
+        if not any(node.name.startswith("DBO_") for node in expression.find_all(exp.Anonymous)):
+            return expression
 
 
 def render_query(sql: str, engine, schema: str = None, catalog: str = None) -> str:

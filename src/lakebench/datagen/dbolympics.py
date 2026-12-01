@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import posixpath
 import subprocess
 from pathlib import Path
@@ -33,6 +34,7 @@ class DBOlympicsDataGenerator:
             isinstance(num_threads, bool) or not isinstance(num_threads, int) or num_threads <= 0
         ):
             raise ValueError("num_threads must be a positive integer.")
+        target_folder_uri = os.fspath(target_folder_uri)
         if "://" in target_folder_uri:
             raise ValueError("The upstream generator writes to a local or mounted filesystem path.")
         self.scale_factor = scale_factor
@@ -41,7 +43,9 @@ class DBOlympicsDataGenerator:
         self.num_threads = num_threads
 
     def run(self):
-        if self.target_folder_uri.exists() and any(self.target_folder_uri.iterdir()):
+        if self.target_folder_uri.exists() and (
+            not self.target_folder_uri.is_dir() or any(self.target_folder_uri.iterdir())
+        ):
             raise FileExistsError("Use a new or empty output directory for dbOlympics generation.")
         command = [
             str(self.executable),

@@ -52,15 +52,15 @@ class DBOlympics(BaseBenchmark):
         if not self.query_list or set(self.query_list) - set(self.QUERY_REGISTRY):
             raise ValueError("query_list must contain dbOlympics query names q001 through q409.")
         super().__init__(engine, scenario_name, None, result_table_uri, save_results, run_id)
-        self.engine.extended_engine_metadata.update(
-            {
-                "dbolympics_upstream_commit": self.VERSION,
-                "dbolympics_snapshot": "through-2025-Q4",
-                "dbolympics_reference_seed": "42",
-                "dbolympics_validation": str(validate),
-                "dbolympics_methodology": "query-only snapshot; not upstream incremental/container benchmark",
-            }
-        )
+        # Added to engine properties only while this benchmark runs (see run()), so a
+        # shared engine does not carry dbOlympics metadata into other benchmarks' results.
+        self._run_metadata = {
+            "dbolympics_upstream_commit": self.VERSION,
+            "dbolympics_snapshot": "through-2025-Q4",
+            "dbolympics_reference_seed": "42",
+            "dbolympics_validation": str(validate),
+            "dbolympics_methodology": "query-only snapshot; not upstream incremental/container benchmark",
+        }
 
     @classmethod
     def render_query(cls, query_name: str, engine, schema=None, catalog=None) -> str:
@@ -110,6 +110,9 @@ class DBOlympics(BaseBenchmark):
             raise ValueError("DBOlympics supports mode='query' or 'power_test' on existing tables.")
         self.mode = mode
         result_start = len(self.results)
+        engine_metadata = self.engine.extended_engine_metadata
+        saved_metadata = dict(engine_metadata)
+        engine_metadata.update(self._run_metadata)
         previous_integer_division = None
         if isinstance(self.engine, DuckDB):
             previous_integer_division = self.engine.duckdb.execute(
@@ -121,7 +124,13 @@ class DBOlympics(BaseBenchmark):
                 # Resolve SQL and read expected results before starting the query timer.
                 # Rendering failures are recorded as query failures, not dropped.
                 rows = None
-                expected = reference_rows(self.scale_factor, name) if self.validate else None
+                expected = None
+                validation_error = None
+                if self.validate:
+                    try:
+                        expected = reference_rows(self.scale_factor, name)
+                    except Exception as error:
+                        validation_error = error
                 try:
                     query = self._return_query_definition(name)
                 except Exception as error:
@@ -139,15 +148,28 @@ class DBOlympics(BaseBenchmark):
                 telemetry = timed[8]
                 telemetry["validation_status"] = "error" if not timed[6] else "unchecked"
                 if timed[6] and self.validate:
-                    differences = compare_rows(expected, rows)
-                    telemetry["validation_status"] = "wrong_result" if differences else "passed"
-                    if differences:
-                        telemetry["validation_differences"] = json.dumps(differences)
-                        timed[6] = False
-                        timed[7] = "WrongResult: " + "; ".join(differences)
+                    differences = None
+                    if validation_error is None:
+                        try:
+                            differences = compare_rows(expected, rows)
+                        except Exception as error:
+                            validation_error = error
+                    if validation_error is not None:
+                        # The query ran; correctness could not be determined. Keep it
+                        # distinct from wrong results and continue with the next query.
+                        telemetry["validation_status"] = "validation_error"
+                        telemetry["validation_error"] = f"{type(validation_error).__name__}: {validation_error}"
+                    else:
+                        telemetry["validation_status"] = "wrong_result" if differences else "passed"
+                        if differences:
+                            telemetry["validation_differences"] = json.dumps(differences)
+                            timed[6] = False
+                            timed[7] = "WrongResult: " + "; ".join(differences)
                 self.timer.results[-1] = tuple(timed)
                 self.post_results()
         finally:
             if previous_integer_division is not None:
                 self.engine.duckdb.execute(f"SET integer_division = {str(previous_integer_division).lower()}")
+            engine_metadata.clear()
+            engine_metadata.update(saved_metadata)
             self._log_benchmark_summary(result_start)
