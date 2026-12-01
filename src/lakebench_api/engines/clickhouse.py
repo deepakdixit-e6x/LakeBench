@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from ..catalogs import CatalogEvidence, engine_native_support
 from ..config_schema import AuthAlternative, ConfigField, ConfigSchema
 from ..descriptors import EngineCapabilities
 from ..registry import EngineSpec
@@ -116,6 +117,21 @@ def build(engine_class: type, config: Mapping[str, Any]):
     )
 
 
+#: Tables already exist in a ClickHouse database (`database.table`); ClickHouse has no catalog layer.
+CATALOGS = (
+    engine_native_support(
+        CONFIG,
+        state="locally_tested",
+        evidence=CatalogEvidence(
+            date="2026-12-02",
+            environment="clickhouse/clickhouse-server:26.8.52.10 in Docker, clickhouse-connect 1.13.0",
+            notes="Benchmark queries read MergeTree tables created by the test setup. Not tested on ClickHouse Cloud.",
+            references=("tests/integration/test_clickhouse_live.py", "docs/engines/clickhouse/README.md"),
+        ),
+    ),
+)
+
+
 SPEC = EngineSpec(
     engine_id="clickhouse",
     spec_version=1,
@@ -138,4 +154,5 @@ SPEC = EngineSpec(
         cancellation="native",
     ),
     build=build,
+    catalogs=CATALOGS,
 )

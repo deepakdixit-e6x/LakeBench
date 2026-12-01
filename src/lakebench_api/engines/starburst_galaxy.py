@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from ..catalogs import CatalogEvidence, engine_native_support
 from ..config_schema import AuthAlternative, ConfigField, ConfigSchema
 from ..registry import EngineSpec
 from .trino import CAPABILITIES, common_fields, common_kwargs
@@ -60,6 +61,20 @@ def build(engine_class: type, config: Mapping[str, Any]):
     )
 
 
+CATALOGS = (
+    engine_native_support(
+        CONFIG,
+        state="rendered",
+        evidence=CatalogEvidence(
+            date="2026-12-02",
+            environment="Trino adapter unit tests with a fake client",
+            notes="Unit tests with a fake connector only; no Starburst Galaxy account or cluster was available. Establishes the adapter contract, not catalog access.",
+            references=("tests/test_trino_engine.py", "docs/engines/trino/README.md"),
+        ),
+    ),
+)
+
+
 SPEC = EngineSpec(
     engine_id="starburst_galaxy",
     spec_version=1,
@@ -73,4 +88,5 @@ SPEC = EngineSpec(
     config=CONFIG,
     capabilities=CAPABILITIES,
     build=build,
+    catalogs=CATALOGS,
 )

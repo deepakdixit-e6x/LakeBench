@@ -62,12 +62,16 @@ SCRIPT = textwrap.dedent(
     engines = lakebench_api.describe_engines()
     benchmarks = lakebench_api.describe_benchmarks()
     available = lakebench_api.describe_engines(include_unavailable=False)
+    cells = lakebench_api.describe_compatibility()
+    catalogs = lakebench_api.describe_catalogs()
     print(json.dumps({{
         "engines": {{d.engine_id: d.dependencies.installed for d in engines}},
         "available": [d.engine_id for d in available],
         "benchmarks": [d.benchmark_id for d in benchmarks],
         "loaded_sdks": sorted(m for m in sys.modules if m.split(".")[0] in SDK_MODULES),
         "json_bytes": len("".join(d.to_json() for d in engines + benchmarks)),
+        "cells": len(cells),
+        "catalogs": [c.provider_id for c in catalogs],
     }}))
     """
 )
@@ -96,6 +100,8 @@ def test_discovery_without_optional_sdks():
     assert result["benchmarks"] == ["clickbench", "dbolympics", "tpcds", "tpch"]
     assert result["loaded_sdks"] == []
     assert result["json_bytes"] > 0
+    assert result["cells"] > 0
+    assert "unity_catalog_oss" in result["catalogs"]
 
 
 def test_discovery_does_not_import_installed_sdks():

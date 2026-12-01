@@ -16,10 +16,13 @@ import re
 import sys
 import threading
 from dataclasses import dataclass
-from typing import Any, Callable, Literal, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping
 
 from .config_schema import ConfigSchema
 from .descriptors import BenchmarkDescriptor, DependencyStatus, EngineCapabilities, EngineDescriptor
+
+if TYPE_CHECKING:
+    from .catalogs import EngineCatalogSupport
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,14 @@ class EngineSpec:
     capabilities: EngineCapabilities
     #: Maps (engine class, validated config with defaults applied) to an engine instance.
     build: Callable[[type, Mapping[str, Any]], Any]
+    #: Catalog providers the adapter can use (task 6.4). Empty: none declared.
+    catalogs: tuple[EngineCatalogSupport, ...] = ()
+
+    def __post_init__(self) -> None:
+        providers = [support.provider_id for support in self.catalogs]
+        duplicates = sorted({provider for provider in providers if providers.count(provider) > 1})
+        if duplicates:
+            raise ValueError(f"Engine '{self.engine_id}' declares catalog providers more than once: {duplicates}")
 
     @property
     def config_schema_id(self) -> str:
@@ -79,6 +90,20 @@ def _load_builtins() -> None:
         for spec in benchmark_list:
             _benchmarks.setdefault(spec.benchmark_id, spec)
         _builtins_loaded = True
+
+
+def is_builtin_engine_spec(spec: EngineSpec) -> bool:
+    """Whether ``spec`` is the spec this LakeBench build ships for its ID (not a replacement)."""
+    from . import engines
+
+    return any(importlib.import_module(name).SPEC is spec for name in engines.BUILTIN_SPEC_MODULES)
+
+
+def is_builtin_benchmark_spec(spec: BenchmarkSpec) -> bool:
+    """Whether ``spec`` is the spec this LakeBench build ships for its ID (not a replacement)."""
+    from . import benchmarks
+
+    return any(importlib.import_module(name).SPEC is spec for name in benchmarks.BUILTIN_SPEC_MODULES)
 
 
 def _register(table: dict, key: str, spec: Any, replace: bool, kind: str) -> None:
@@ -218,4 +243,5 @@ def engine_descriptor(spec: EngineSpec) -> EngineDescriptor:
         capabilities=spec.capabilities,
         dependencies=dependency_status(spec),
         lakebench_version=lakebench_version(),
+        catalogs=tuple(spec.catalogs),
     )
