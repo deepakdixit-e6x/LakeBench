@@ -106,9 +106,25 @@ class DBOlympics(BaseBenchmark):
                 rows.extend(batch)
         return rows, {"row_count": str(count)}
 
-    def run(self, mode: str = "query"):
+    def run(self, mode: str = "query", *, observer=None, cancellation=None, plan=None, session_settings=None):
+        """
+        Runs the selected queries on existing tables.
+
+        Passing any of `observer`, `cancellation`, `plan` or `session_settings` runs them
+        through `lakebench.execution.WorkloadRunner` (native query IDs, cancellation,
+        warm-ups/repetitions); `self.last_run_result` then holds the versioned records and
+        pinned-reference validation uses rows captured from the timed execution.
+        """
         if mode not in self.MODE_REGISTRY:
             raise ValueError("DBOlympics supports mode='query' or 'power_test' on existing tables.")
+        if any(option is not None for option in (observer, cancellation, plan, session_settings)):
+            self.mode = mode
+            result_start = len(self.results)
+            try:
+                self._run_with_runner(observer, cancellation, plan, session_settings)
+            finally:
+                self._log_benchmark_summary(result_start)
+            return
         self.mode = mode
         result_start = len(self.results)
         engine_metadata = self.engine.extended_engine_metadata
@@ -174,3 +190,99 @@ class DBOlympics(BaseBenchmark):
             engine_metadata.clear()
             engine_metadata.update(saved_metadata)
             self._log_benchmark_summary(result_start)
+
+    def _run_with_runner(self, observer, cancellation, plan, session_settings):
+        import dataclasses
+
+        from ...execution import (
+            QuerySpec,
+            ReferenceSpec,
+            RunPlan,
+            ValidationInfo,
+            Workload,
+            WorkloadRunner,
+            open_session,
+            to_timer_results,
+        )
+
+        # Load references and render SQL before anything is timed.
+        expected_rows = {}
+        reference_errors = {}
+        specs = []
+        for name in self.query_list:
+            reference = None
+            if self.validate:
+                reference = ReferenceSpec(f"dbolympics:seed42:sf{self.scale_factor}:{name}")
+                try:
+                    expected_rows[name] = reference_rows(self.scale_factor, name)
+                except Exception as error:
+                    reference_errors[name] = error
+            source = resource_bytes(f"workload/queries/{name}.sql").decode("utf-8")
+            try:
+                rendered = self._return_query_definition(name)
+            except Exception as error:
+                spec = QuerySpec.unrenderable(name, source, error)
+            else:
+                spec = QuerySpec.from_sql(name, rendered, source_sql=source, source_dialect="postgres")
+            specs.append(dataclasses.replace(spec, reference=reference))
+
+        plan = plan or RunPlan()
+        if self.validate and plan.capture == "discard":
+            # Validation compares rows from the timed run itself (LB-VAL-02); keep one row
+            # more than the largest reference so extra rows are detected.
+            largest = max((len(rows) for rows in expected_rows.values()), default=0)
+            plan = dataclasses.replace(plan, capture=f"bounded:{largest + 1}")
+
+        def validator(query, captured):
+            reference_id = query.reference.reference_id if query.reference else None
+            if query.query_id in reference_errors:
+                raise reference_errors[query.query_id]
+            if captured.truncated and captured.captured_rows <= len(expected_rows[query.query_id]):
+                raise ValueError(f"capture limit {plan.capture} is smaller than the reference result")
+            differences = compare_rows(expected_rows[query.query_id], captured.rows())
+            return ValidationInfo(
+                method="pinned_reference",
+                status="wrong_result" if differences else "passed",
+                reference_id=reference_id,
+                differences=tuple(differences),
+            )
+
+        settings = dict(session_settings or {})
+        if isinstance(self.engine, DuckDB):
+            # dbOlympics' DuckDB workload requires integer division (restored on close).
+            settings.setdefault("integer_division", "true")
+        workload = Workload(
+            workload_id=f"dbolympics:{self.mode}",
+            kind="builtin",
+            queries=tuple(specs),
+            benchmark_id="dbolympics",
+            benchmark_version=self.VERSION,
+            scale_factor=self.scale_factor,
+            snapshot="through-2025-Q4",
+            metadata={k: str(v) for k, v in self._run_metadata.items()},
+        )
+        engine_metadata = self.engine.extended_engine_metadata
+        saved_metadata = dict(engine_metadata)
+        engine_metadata.update(self._run_metadata)
+        session = open_session(self.engine, settings or None)
+        try:
+            result = WorkloadRunner(
+                session,
+                workload,
+                plan,
+                observer=observer,
+                cancellation=cancellation,
+                validator=validator if self.validate else None,
+                run_id=self.header_detail_dict["run_id"],
+            ).run()
+            self.last_run_result = result
+            sql_by_query = {spec.query_id: spec.sql or None for spec in specs}
+            for row in to_timer_results(result.attempts):
+                row = list(row)
+                row[9] = sql_by_query.get(row[1])
+                self.timer.results.append(tuple(row))
+            self.post_results()
+        finally:
+            session.close()
+            engine_metadata.clear()
+            engine_metadata.update(saved_metadata)
