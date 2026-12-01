@@ -36,12 +36,12 @@ class ConfigIssue:
 
 
 class ConfigError(ValueError):
-    """Resolved configuration does not satisfy the engine's configuration schema."""
+    """Resolved configuration does not satisfy an engine's (or benchmark's) configuration contract."""
 
-    def __init__(self, engine_id: str, issues: tuple[ConfigIssue, ...]):
+    def __init__(self, engine_id: str, issues: tuple[ConfigIssue, ...], *, kind: str = "engine"):
         self.engine_id = engine_id
         self.issues = issues
-        super().__init__(f"Invalid configuration for engine '{engine_id}': " + "; ".join(str(i) for i in issues))
+        super().__init__(f"Invalid configuration for {kind} '{engine_id}': " + "; ".join(str(i) for i in issues))
 
 
 @dataclass(frozen=True)
@@ -56,6 +56,8 @@ class ConfigField:
     minimum: float | None = None
     min_length: int | None = None
     pattern: str | None = None
+    #: For "object" fields: keys the object must not contain.
+    forbidden_keys: tuple[str, ...] = ()
 
     def __post_init__(self):
         if self.name in (AUTH_FIELD, AUTH_METHOD_FIELD):
@@ -77,6 +79,8 @@ class ConfigField:
             schema["minLength"] = self.min_length
         if self.pattern is not None:
             schema["pattern"] = self.pattern
+        if self.forbidden_keys:
+            schema["propertyNames"] = {"not": {"enum": list(self.forbidden_keys)}}
         if self.secret:
             schema["writeOnly"] = True
             schema["x-lakebench-secret"] = True
@@ -151,12 +155,10 @@ class ConfigSchema:
 
     def apply_defaults(self, config: Mapping[str, Any]) -> dict[str, Any]:
         """Returns a copy of ``config`` with top-level defaults filled in."""
-        resolved = dict(config)
+        resolved = _plain(config, sequences=False)
         for f in self.fields:
             if f.default is not None and f.name not in resolved:
                 resolved[f.name] = f.default
-        if AUTH_FIELD in resolved and isinstance(resolved[AUTH_FIELD], Mapping):
-            resolved[AUTH_FIELD] = dict(resolved[AUTH_FIELD])
         return resolved
 
     def validate(self, config: Mapping[str, Any], *, engine_id: str, schema_id: str) -> None:
@@ -174,12 +176,34 @@ class ConfigSchema:
         if not isinstance(config, Mapping):
             raise ConfigError(engine_id, (ConfigIssue("", "configuration must be a mapping"),))
         schema = self.to_json_schema(schema_id)
-        validator = jsonschema.Draft202012Validator(schema)
+        validator = _strict_validator_class(jsonschema)(schema)
         issues: list[ConfigIssue] = []
-        for error in validator.iter_errors(dict(config)):
+        for error in validator.iter_errors(_plain(config)):
             issues.extend(_describe_error(error))
         if issues:
             raise ConfigError(engine_id, tuple(sorted(set(issues), key=lambda i: (i.path, i.message))))
+
+
+def _strict_validator_class(jsonschema):
+    """Draft 2020-12 validator whose "integer" rejects floats such as 443.0 and booleans."""
+    base = jsonschema.Draft202012Validator
+    checker = base.TYPE_CHECKER.redefine(
+        "integer", lambda _checker, value: isinstance(value, int) and not isinstance(value, bool)
+    )
+    return jsonschema.validators.extend(base, type_checker=checker)
+
+
+def _plain(value: Any, *, sequences: bool = True) -> Any:
+    """Converts nested mappings to dicts and, with ``sequences``, tuples to lists.
+
+    Validation needs the shapes JSON Schema types expect. Values handed to engine
+    constructors keep their sequence types (connector options may require tuples).
+    """
+    if isinstance(value, Mapping):
+        return {key: _plain(item, sequences=sequences) for key, item in value.items()}
+    if sequences and isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
 
 
 def _path(parts) -> str:
@@ -204,6 +228,8 @@ def _describe_error(error) -> list[ConfigIssue]:
         allowed = set(error.schema.get("properties", {}))
         extra = sorted(str(name) for name in instance if name not in allowed) if isinstance(instance, Mapping) else []
         return [ConfigIssue(_path([*error.absolute_path, name]), "is not a recognised field") for name in extra]
+    if keyword == "not" and "propertyNames" in error.relative_schema_path:
+        return [ConfigIssue(path, f"must not contain the key {instance!r}; use the named field instead")]
     if keyword == "not" and isinstance(expected, Mapping) and "required" in expected:
         return [ConfigIssue(path, f"set at most one of {sorted(expected['required'])}")]
     messages = {

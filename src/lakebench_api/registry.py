@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib
 import importlib.machinery
 import importlib.util
+import re
 import sys
 import threading
 from dataclasses import dataclass
@@ -59,6 +60,7 @@ _lock = threading.RLock()
 _engines: dict[str, EngineSpec] = {}
 _benchmarks: dict[str, BenchmarkSpec] = {}
 _builtins_loaded = False
+_ID_PATTERN = re.compile(r"[a-z][a-z0-9_]*")
 
 
 def _load_builtins() -> None:
@@ -66,19 +68,21 @@ def _load_builtins() -> None:
     with _lock:
         if _builtins_loaded:
             return
-        _builtins_loaded = True
         from . import benchmarks, engines
 
-        for module_name in engines.BUILTIN_SPEC_MODULES:
-            spec = importlib.import_module(module_name).SPEC
+        # Import every module before touching the tables, so a failed import leaves the
+        # registry unchanged and the next call retries.
+        engine_list = [importlib.import_module(name).SPEC for name in engines.BUILTIN_SPEC_MODULES]
+        benchmark_list = [importlib.import_module(name).SPEC for name in benchmarks.BUILTIN_SPEC_MODULES]
+        for spec in engine_list:
             _engines.setdefault(spec.engine_id, spec)
-        for module_name in benchmarks.BUILTIN_SPEC_MODULES:
-            spec = importlib.import_module(module_name).SPEC
+        for spec in benchmark_list:
             _benchmarks.setdefault(spec.benchmark_id, spec)
+        _builtins_loaded = True
 
 
 def _register(table: dict, key: str, spec: Any, replace: bool, kind: str) -> None:
-    if not isinstance(key, str) or not key or not key.replace("_", "").isalnum() or key != key.lower():
+    if not isinstance(key, str) or not _ID_PATTERN.fullmatch(key):
         raise ValueError(f"{kind} ID must be non-empty snake_case: {key!r}")
     _load_builtins()
     with _lock:
@@ -155,22 +159,37 @@ def module_available(name: str) -> bool:
     ``databricks.sql`` that is exactly what discovery must avoid, so submodules are
     located on the parent's search path instead.
     """
-    if name in sys.modules:
-        return sys.modules[name] is not None
     parts = name.split(".")
+    locations = None
     try:
-        spec = importlib.util.find_spec(parts[0])
-        for index in range(1, len(parts)):
-            if spec is None or not spec.submodule_search_locations:
-                return False
+        for index in range(len(parts)):
             full_name = ".".join(parts[: index + 1])
+            last = index == len(parts) - 1
             if full_name in sys.modules:
-                spec = sys.modules[full_name].__spec__
-                continue
-            spec = importlib.machinery.PathFinder.find_spec(full_name, list(spec.submodule_search_locations))
+                module = sys.modules[full_name]
+                # A None entry blocks the import; an imported module may lack __spec__.
+                if module is None:
+                    return False
+                if last:
+                    return True
+                locations = getattr(module, "__path__", None)
+            else:
+                if index == 0:
+                    # Resolving a top-level name does not import anything.
+                    spec = importlib.util.find_spec(full_name)
+                else:
+                    spec = importlib.machinery.PathFinder.find_spec(full_name, locations)
+                if spec is None:
+                    return False
+                if last:
+                    return True
+                locations = spec.submodule_search_locations
+            if not locations:
+                return False
+            locations = list(locations)
     except (ImportError, ValueError):
         return False
-    return spec is not None
+    return False
 
 
 def dependency_status(spec: EngineSpec) -> DependencyStatus:

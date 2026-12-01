@@ -3,7 +3,8 @@
 import inspect
 import json
 import sys
-from types import SimpleNamespace
+import textwrap
+from types import MappingProxyType, ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -191,7 +192,7 @@ def test_secret_annotations():
     assert secrets == {
         "databricks_sql_warehouse": ("auth.access_token",),
         "duckdb": ("storage_options",),
-        "e6data": ("auth.token",),
+        "e6data": ("auth.token", "connection_options"),
     }
     with pytest.raises(ValueError, match="cannot declare a default"):
         api.ConfigField("token", "string", secret=True, default="x")
@@ -263,6 +264,8 @@ def connector(monkeypatch):
     factory = MagicMock(return_value=connection)
     monkeypatch.setitem(sys.modules, "e6data_python_connector", SimpleNamespace(Connection=factory))
     monkeypatch.setattr(E6Data, "verify_dependencies", classmethod(lambda cls: None))
+    # pandas is not part of the dev environment; the spec-level check runs before the class import.
+    monkeypatch.setattr(api.registry, "module_available", lambda name: True)
     monkeypatch.setattr(e6data_module, "version", lambda package: "2.3.15")
     return SimpleNamespace(factory=factory, connection=connection)
 
@@ -345,3 +348,121 @@ def test_builtin_spec_matches_engine_class(engine_id):
         if name != "self" and parameter.default is inspect.Parameter.empty
     }
     assert required <= set(built.kwargs)
+
+
+# --- Review fixes (PR #9) ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "overrides, path",
+    [({"port": 443.0}, "port"), ({"total_cores": 64.0}, "total_cores"), ({"total_cores": True}, "total_cores")],
+)
+def test_integer_fields_reject_floats_and_booleans(overrides, path):
+    assert _issues("e6data", dict(E6DATA_CONFIG, **overrides)) == {(path, "must be of type integer")}
+
+
+def test_dependencies_checked_before_importing_adapter_module(tmp_path, monkeypatch):
+    (tmp_path / "lakebench_probe_adapter.py").write_text(
+        textwrap.dedent(
+            """
+            import lakebench_missing_sdk_for_tests  # SDK imported at module top level
+
+            class ProbeEngine:
+                pass
+            """
+        )
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    spec = api.EngineSpec(
+        **{
+            **_fixture_spec().__dict__,
+            "engine_id": "probe_adapter",
+            "engine_class_path": "lakebench_probe_adapter:ProbeEngine",
+            "required_modules": ("lakebench_missing_sdk_for_tests",),
+            "install_extra": "probe",
+        }
+    )
+    api.register_engine(spec)
+    try:
+        with pytest.raises(MissingDependenciesError, match=r"lakebench\[probe\]"):
+            api.create_engine("probe_adapter", {"endpoint": "x", "auth": {"method": "api_key", "api_key": SECRET}})
+        assert "lakebench_probe_adapter" not in sys.modules
+    finally:
+        api.unregister_engine("probe_adapter")
+
+
+def test_read_only_mappings_and_tuples_are_accepted(connector):
+    config = MappingProxyType(
+        {
+            **E6DATA_CONFIG,
+            "auth": MappingProxyType(dict(E6DATA_CONFIG["auth"])),
+            "connection_options": MappingProxyType({"grpc_options": (("keepalive", 1),)}),
+        }
+    )
+    api.validate_engine_config("e6data", config)
+    api.validate_engine_config(
+        "duckdb", {"schema_or_working_directory_uri": "/tmp/x", "storage_options": MappingProxyType({"a": "b"})}
+    )
+    api.create_engine("e6data", config)
+    kwargs = connector.factory.call_args.kwargs
+    assert kwargs["password"] == SECRET
+    assert kwargs["grpc_options"] == (("keepalive", 1),)
+
+
+def test_reserved_connection_options_rejected_by_schema(connector):
+    schema = api.registry.get_engine_spec("e6data").config.to_json_schema("x")
+    options = schema["properties"]["connection_options"]
+    assert options["x-lakebench-secret"] is True
+    assert sorted(options["propertyNames"]["not"]["enum"]) == sorted(
+        ["host", "port", "username", "password", "catalog", "database", "secure"]
+    )
+    issues = _issues("e6data", dict(E6DATA_CONFIG, connection_options={"password": SECRET, "cluster_name": "c"}))
+    assert issues == {("connection_options", "must not contain the key 'password'; use the named field instead")}
+    connector.factory.assert_not_called()
+
+
+def test_failed_builtin_load_is_retried(monkeypatch):
+    registry = api.registry
+    engines_package = sys.modules["lakebench_api.engines"]
+    original = engines_package.BUILTIN_SPEC_MODULES
+    monkeypatch.setattr(registry, "_engines", {})
+    monkeypatch.setattr(registry, "_benchmarks", {})
+    monkeypatch.setattr(registry, "_builtins_loaded", False)
+    monkeypatch.setattr(engines_package, "BUILTIN_SPEC_MODULES", original + ("lakebench_api.engines.does_not_exist",))
+    with pytest.raises(ModuleNotFoundError):
+        registry.engine_specs()
+    assert registry._builtins_loaded is False
+    assert registry._engines == {}
+    monkeypatch.setattr(engines_package, "BUILTIN_SPEC_MODULES", original)
+    assert [spec.engine_id for spec in registry.engine_specs()] == ["databricks_sql_warehouse", "duckdb", "e6data"]
+
+
+def test_module_available_handles_unusual_sys_modules_entries(tmp_path, monkeypatch):
+    (tmp_path / "child.py").write_text("")
+    parent = ModuleType("lakebench_probe_parent")  # no __spec__, as some loaders leave it
+    parent.__path__ = [str(tmp_path)]
+    monkeypatch.setitem(sys.modules, "lakebench_probe_parent", parent)
+    monkeypatch.setitem(sys.modules, "lakebench_probe_blocked", None)
+    assert api.registry.module_available("lakebench_probe_parent.child")
+    assert not api.registry.module_available("lakebench_probe_parent.missing")
+    assert not api.registry.module_available("lakebench_probe_blocked")
+    assert not api.registry.module_available("lakebench_probe_blocked.child")
+    assert "lakebench_probe_parent.child" not in sys.modules
+
+
+@pytest.mark.parametrize("engine_id", ["", "1abc", "_abc", "Abc", "a-b", "a b", "ab\n"])
+def test_invalid_engine_ids_rejected(engine_id):
+    with pytest.raises(ValueError, match="snake_case"):
+        api.register_engine(_fixture_spec(engine_id=engine_id))
+
+
+def test_valid_engine_id_with_digits(monkeypatch):
+    api.register_engine(_fixture_spec(engine_id="a1_b2"))
+    api.unregister_engine("a1_b2")
+
+
+def test_create_benchmark_rejects_engine_in_config(connector):
+    engine = api.create_engine("e6data", E6DATA_CONFIG)
+    with pytest.raises(api.ConfigError, match="Invalid configuration for benchmark") as caught:
+        api.create_benchmark("dbolympics", engine, {"engine": engine, "scenario_name": "api"})
+    assert caught.value.issues[0].path == "engine"

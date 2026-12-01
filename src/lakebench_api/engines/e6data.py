@@ -8,6 +8,9 @@ from ..config_schema import AuthAlternative, ConfigField, ConfigSchema
 from ..descriptors import EngineCapabilities
 from ..registry import EngineSpec
 
+#: Set through named fields; `E6Data` rejects them inside connection_options.
+RESERVED_CONNECTION_OPTIONS = ("catalog", "database", "host", "password", "port", "secure", "username")
+
 CONFIG = ConfigSchema(
     schema_version=1,
     fields=(
@@ -19,6 +22,9 @@ CONFIG = ConfigSchema(
         ConfigField(
             "connection_options",
             "object",
+            # Options such as ssl_cert can be sensitive; connection settings have named fields.
+            secret=True,
+            forbidden_keys=RESERVED_CONNECTION_OPTIONS,
             description="Additional connector options, such as cluster_name or grpc_options.",
         ),
         ConfigField("total_cores", "integer", minimum=1, description="Remote cluster cores, if known."),

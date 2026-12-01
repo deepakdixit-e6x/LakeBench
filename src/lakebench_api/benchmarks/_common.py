@@ -82,4 +82,12 @@ def describe_load_and_query(
 
 
 def build_with_kwargs(benchmark_class: type, engine, config):
+    if "engine" in config:
+        from ..config_schema import ConfigError, ConfigIssue
+
+        raise ConfigError(
+            benchmark_class.__name__,
+            (ConfigIssue("engine", "pass the engine as the engine argument, not in config"),),
+            kind="benchmark",
+        )
     return benchmark_class(engine=engine, **config)

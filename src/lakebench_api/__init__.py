@@ -94,17 +94,18 @@ def create_engine(engine_id: str, config: Mapping[str, Any]) -> Any:
     """
     spec = get_engine_spec(engine_id)
     spec.config.validate(config, engine_id=engine_id, schema_id=spec.config_schema_id)
+    # Check the spec's modules before importing the class: a third-party adapter module may
+    # import its SDK at top level, which would otherwise fail without the install hint.
+    _verify_spec_dependencies(spec)
     engine_class = load_object(spec.engine_class_path)
     verify = getattr(engine_class, "verify_dependencies", None)
     if callable(verify):
         verify()
-    else:
-        _verify_spec_dependencies(spec)
     return spec.build(engine_class, spec.config.apply_defaults(config))
 
 
 def _verify_spec_dependencies(spec: EngineSpec) -> None:
-    """Dependency check for adapter classes that do not inherit `BaseEngine.verify_dependencies`."""
+    """Raises `MissingDependenciesError` naming the extra when a spec's modules cannot be found."""
     status = dependency_status(spec)
     if status.installed:
         return

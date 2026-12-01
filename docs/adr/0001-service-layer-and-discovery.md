@@ -259,9 +259,10 @@ registering them later needs only a spec module.
 ## Decisions made during implementation (tasks 3.2-3.6)
 
 1. **`EngineSpec.build` takes the engine class**: `build(engine_class, config)` instead of
-   `build(config)`. `create_engine` imports the class from `engine_class_path`, runs its
-   `verify_dependencies()` (or a spec-level check for adapters that are not `BaseEngine`
-   subclasses), then calls `build`. `engine_class_path` stays the single place a spec names its
+   `build(config)`. `create_engine` validates, checks the spec's `required_modules` (so an
+   adapter module that imports its SDK at top level still fails with the install hint), imports
+   the class from `engine_class_path`, runs its `verify_dependencies()` if present, then calls
+   `build`. `engine_class_path` stays the single place a spec names its
    class, and fixture adapters can supply any class.
 2. **Static capability facts, parity-tested**: specs declare `required_modules`,
    `install_extra`, `sql_rendering_profile` and `supports_load` literally instead of reading
@@ -293,7 +294,11 @@ registering them later needs only a spec module.
 9. **`ConfigField.min_length`** and **`ConfigSchema.mutually_exclusive`** (published as
    `allOf: [{"not": {"required": [...]}}]`) were added for `minLength` in the e6data example and
    DuckDB's `cost_per_hour` / `cost_per_vcore_hour` exclusivity. Secret fields cannot declare a
-   default. DuckDB `storage_options` is marked secret because it may carry storage credentials.
+   default. DuckDB `storage_options` and e6data `connection_options` are marked secret because
+   they may carry credentials or certificates. `ConfigField.forbidden_keys` (published as
+   `propertyNames: {not: {enum: [...]}}`) keeps e6data's reserved connector keys out of
+   `connection_options`. Validation uses a strict `integer` type (no `443.0`, no booleans) and
+   normalizes nested read-only mappings and tuples first.
 10. **Validation errors carry no values**: `ConfigError.issues` are `(path, message)` pairs
     built from schema keywords; for the `auth` `oneOf`, only the alternative selected by
     `method` is reported. `jsonschema` messages (which echo instances) are never used.
