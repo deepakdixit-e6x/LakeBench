@@ -32,6 +32,7 @@ class Daft(BaseEngine):
     SUPPORTS_ONELAKE = False
     SUPPORTS_SCHEMA_PREP = False
     SUPPORTS_MOUNT_PATH = False
+    REQUIRES_TABLE_REGISTRATION = True
     REQUIRED_MODULES = (
         "daft",
         "deltalake",

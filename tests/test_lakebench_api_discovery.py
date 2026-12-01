@@ -13,6 +13,7 @@ SDK_MODULES = (
     "clickhouse_connect",
     "e6data_python_connector",
     "databricks",
+    "datafusion",
     "duckdb",
     "deltalake",
     "pandas",
@@ -82,6 +83,7 @@ def test_discovery_without_optional_sdks():
     assert result["engines"] == {
         "clickhouse": False,
         "databricks_sql_warehouse": False,
+        "datafusion": False,
         "duckdb": False,
         "e6data": False,
     }
@@ -93,7 +95,7 @@ def test_discovery_without_optional_sdks():
 
 def test_discovery_does_not_import_installed_sdks():
     result = _discover(block=False)
-    assert sorted(result["engines"]) == ["clickhouse", "databricks_sql_warehouse", "duckdb", "e6data"]
+    assert sorted(result["engines"]) == ["clickhouse", "databricks_sql_warehouse", "datafusion", "duckdb", "e6data"]
     assert result["loaded_sdks"] == []
 
 
@@ -119,7 +121,13 @@ def test_submodule_lookup_does_not_import_parent_package(tmp_path, monkeypatch):
 
 def test_engine_descriptors_are_sorted_and_versioned():
     descriptors = api.describe_engines()
-    assert [d.engine_id for d in descriptors] == ["clickhouse", "databricks_sql_warehouse", "duckdb", "e6data"]
+    assert [d.engine_id for d in descriptors] == [
+        "clickhouse",
+        "databricks_sql_warehouse",
+        "datafusion",
+        "duckdb",
+        "e6data",
+    ]
     for descriptor in descriptors:
         assert descriptor.descriptor_version == 1
         assert descriptor.spec_version == 1
@@ -131,7 +139,10 @@ def test_engine_descriptors_are_sorted_and_versioned():
         "clickhouse",
     )
     assert clickhouse.capabilities.supports_load is False and clickhouse.capabilities.table_formats == ()
-    e6data = descriptors[3]
+    e6data = descriptors[4]
     assert (e6data.mode, e6data.flavor, e6data.sql_rendering_profile) == ("remote", "remote_cluster", "spark")
     assert e6data.capabilities.supports_load is False
-    assert descriptors[2].mode == "embedded"
+    assert descriptors[3].mode == "embedded"
+    datafusion = descriptors[2]
+    assert (datafusion.mode, datafusion.sql_rendering_profile) == ("embedded", "postgres")
+    assert (datafusion.capabilities.streaming, datafusion.capabilities.cancellation) == ("batches", "cooperative")

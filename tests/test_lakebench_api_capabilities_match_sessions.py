@@ -18,6 +18,16 @@ def _session_info(engine_id):
         from tests.test_clickhouse_engine import FakeClient, _engine
 
         return _engine(FakeClient()).open_session().session_info
+    if engine_id == "datafusion":
+        pytest.importorskip("datafusion")
+        import tempfile
+
+        from lakebench.engines.datafusion import DataFusion
+
+        engine = DataFusion(tempfile.mkdtemp(), table_format="parquet")
+        session = engine.open_session()
+        session.close()
+        return session.session_info
     duckdb = pytest.importorskip("duckdb")
     from lakebench.engines.duckdb import DuckDB
 
@@ -26,7 +36,7 @@ def _session_info(engine_id):
     return engine.open_session().session_info
 
 
-@pytest.mark.parametrize("engine_id", ["e6data", "databricks_sql_warehouse", "duckdb", "clickhouse"])
+@pytest.mark.parametrize("engine_id", ["e6data", "databricks_sql_warehouse", "duckdb", "datafusion", "clickhouse"])
 def test_declared_capabilities_match_session_info(engine_id):
     from lakebench_api import describe_engines
 

@@ -3,6 +3,7 @@ import logging
 from ...engines.clickhouse import ClickHouse
 from ...engines.daft import Daft
 from ...engines.databricks_sql_warehouse import DatabricksSQLWarehouse
+from ...engines.datafusion import DataFusion
 from ...engines.duckdb import DuckDB
 from ...engines.e6data import E6Data
 from ...engines.fabric_data_warehouse import FabricDataWarehouse
@@ -84,6 +85,7 @@ class TPCDS(_LoadAndQuery):
         Polars: None,
         Sail: None,
         DatabricksSQLWarehouse: None,
+        DataFusion: None,
         FabricDataWarehouse: None,
     }
     BENCHMARK_NAME = "TPCDS"

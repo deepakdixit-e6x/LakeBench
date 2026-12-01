@@ -592,7 +592,7 @@ class _LoadAndQuery(BaseBenchmark):
         if inspect.currentframe().f_back.f_code.co_name not in ("run", "_run_power_test", "_run_load_and_query"):
             self.mode = "query"
 
-        if isinstance(self.engine, (DuckDB, Daft, Polars, Sail)):
+        if getattr(self.engine, "REQUIRES_TABLE_REGISTRATION", False):
             for table_name in self.TABLE_REGISTRY:
                 self.engine.register_table(table_name)
         if getattr(self, "_runner_options", None):

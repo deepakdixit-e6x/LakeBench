@@ -41,6 +41,9 @@ class BaseEngine(ABC):
     SUPPORTS_LOAD = True
     SUPPORTS_MOUNT_PATH = True
     TABLE_FORMAT = "delta"
+    #: Whether query benchmarks must call `register_table` for each table before
+    #: running queries (engines that resolve table names in a local session).
+    REQUIRES_TABLE_REGISTRATION = False
     #: Top-level modules the engine needs at runtime. They are imported lazily, so a
     #: missing one would otherwise surface partway through a run, often as an error
     #: that names neither the engine nor the package to install.

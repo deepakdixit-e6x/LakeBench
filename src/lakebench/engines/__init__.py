@@ -3,6 +3,7 @@ from .clickhouse import ClickHouse
 from .daft import Daft
 from .databricks_spark import DatabricksSpark
 from .databricks_sql_warehouse import DatabricksSQLWarehouse
+from .datafusion import DataFusion
 from .delta_rs import DeltaRs
 from .duckdb import DuckDB
 from .e6data import E6Data
