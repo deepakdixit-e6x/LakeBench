@@ -1,12 +1,14 @@
 import logging
 import uuid
+import warnings
 from abc import ABC, abstractmethod
 from datetime import datetime
 from importlib.metadata import version
 from typing import Dict, Optional, Type
 
 from ..engines.base import BaseEngine
-from ..utils.timer import timer
+from ..utils import timer as _timer_module
+from ..utils.timer import Timer
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +60,8 @@ class BaseBenchmark(ABC):
     header_detail_dict : dict
         A dictionary containing metadata about the benchmark run, including run ID, datetime, engine type,
         benchmark name, scenario name, total cores, and compute size.
-    timer : object
-        A timer object used to measure the duration of benchmark phases.
+    timer : Timer
+        This benchmark's own timer; results are not shared with other benchmark instances.
     results : list
         A list to store benchmark results.
 
@@ -139,8 +141,7 @@ class BaseBenchmark(ABC):
             "total_cores": self.engine.get_total_cores(),
             "compute_size": self.engine.get_compute_size(),
         }
-        self.timer = timer
-        self.timer.clear_results()
+        self.timer = Timer()
         self.results = []
         self.mode: str = None
 
@@ -224,6 +225,18 @@ class BaseBenchmark(ABC):
         # post_results() should be called after each major benchmark phase.
         """
 
+        timed_results = list(self.timer.results)
+        legacy_timer = _timer_module.timer
+        if legacy_timer is not self.timer and legacy_timer.results:
+            warnings.warn(
+                "Results recorded with the module-level `lakebench.utils.timer.timer` are posted for "
+                "backward compatibility; use the benchmark's own `self.timer` instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            timed_results.extend(legacy_timer.results)
+            legacy_timer.clear_results()
+
         result_array = [
             {
                 **self.header_detail_dict,
@@ -238,10 +251,11 @@ class BaseBenchmark(ABC):
                 "success": success,
                 "error_message": error_message,
                 "sql_text": sql_text,
-                "engine_properties": self.engine.extended_engine_metadata,
+                # Snapshot per row: later engine metadata changes must not rewrite posted results.
+                "engine_properties": dict(self.engine.extended_engine_metadata),
                 "execution_telemetry": execution_telemetry,
             }
-            for phase, test_item, sub_phase, start_datetime, duration_ms, iteration, success, error_message, execution_telemetry, sql_text in self.timer.results
+            for phase, test_item, sub_phase, start_datetime, duration_ms, iteration, success, error_message, execution_telemetry, sql_text in timed_results
         ]
         self.results.extend(result_array)
 
