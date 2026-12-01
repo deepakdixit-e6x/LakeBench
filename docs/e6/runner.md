@@ -27,8 +27,12 @@ gives the same workload behaviour (T-10, tested).
   or `custom_sql` (`{"workload_id", "dialect"?, "queries": [{"id", "sql", "dialect"?, "reference_id"?}]}`).
 - `plan` fields are `RunPlan` fields: `warmup_runs`, `repetitions`, `order`, `seed`,
   `stop_on_error`, `query_timeout_s`, `capture`, `max_attempts`, `observer_policy`.
-- **Secrets never go in the job file.** Any value may be `{"$env": "NAME"}`; the runner reads it
-  from its environment and scrubs it from every event, the result and error output.
+- **Secrets never go in the job file.** Values in `engine.config`, `workload.benchmark.config`
+  and `session_settings` may be `{"$env": "NAME"}`; the runner reads them from its environment.
+  Resolved string values of 6+ characters are scrubbed (as `***`) from every string in events,
+  the result and error output; shorter values such as ports are not treated as secrets.
+- `run_id`, when given, is used for built-in benchmarks and custom SQL alike.
+- `mode: "load"` is rejected (the runner runs query workloads).
 
 ## Outputs
 
@@ -48,8 +52,10 @@ gives the same workload behaviour (T-10, tested).
 | 4 | invalid job or engine/benchmark configuration (nothing ran) |
 | 5 | unexpected runner error |
 
-On SIGTERM the running query is cancelled where the engine supports it, completed attempts are
-kept, and the result is still written. Verified with `docker stop` on the DuckDB image.
+On SIGTERM during the query phase the running query is cancelled where the engine supports it,
+completed attempts are kept, and the result is still written. Outside the query phase
+(connecting, loading) or on a second signal the runner stops immediately with exit 3 and a
+result whose `run` is null. Verified with `docker stop` on the DuckDB image.
 
 ## Images
 

@@ -19,17 +19,24 @@ Job file (`lakebench.job/1`)::
       "session_settings": {...}
     }
 
-Secret values are never put in the job file: any config value may be `{"$env": "NAME"}`, which
-is resolved from the environment inside the runner. Resolved secrets are scrubbed from every
-event and the result.
+Secret values are never put in the job file: values in `engine.config`,
+`workload.benchmark.config` and `session_settings` may be `{"$env": "NAME"}`, resolved from the
+environment inside the runner. Resolved string values of at least 6 characters are treated as
+secrets and replaced by "***" in every string of every event and of the result (shorter values,
+such as ports, are not secrets and are not scrubbed).
 
 Exit codes: 0 completed, 1 completed with failed queries, 2 run failed, 3 cancelled,
 4 invalid job or configuration, 5 unexpected runner error.
+
+SIGTERM/SIGINT during the query phase cancel the running query and let the run finish its
+bookkeeping (exit 3, result written). Outside the query phase (connecting, loading) or on a
+second signal, the runner stops at once with exit 3 and a result without attempts.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import logging
 import os
@@ -74,8 +81,16 @@ _PLAN_FIELDS = {
 }
 
 
+#: Resolved `$env` values shorter than this are not treated as secrets (see module docstring).
+MIN_SECRET_LENGTH = 6
+
+
 class JobError(ValueError):
     """The job file is invalid; nothing was run."""
+
+
+class _StopNow(BaseException):
+    """Raised from the signal handler outside the query phase."""
 
 
 def resolve_env_refs(value: Any, environ: Mapping[str, str], secrets: list) -> Any:
@@ -93,10 +108,33 @@ def resolve_env_refs(value: Any, environ: Mapping[str, str], secrets: list) -> A
     return value
 
 
-def _scrub(text: str, secrets: Sequence[str]) -> str:
-    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+def _secret_values(secrets: Sequence[Any]) -> list:
+    return sorted({s for s in secrets if isinstance(s, str) and len(s) >= MIN_SECRET_LENGTH}, key=len, reverse=True)
+
+
+def _scrub(text: str, secrets: Sequence[Any]) -> str:
+    for secret in _secret_values(secrets):
         text = text.replace(secret, "***")
     return text
+
+
+def _scrub_obj(value: Any, secrets: Sequence[Any]) -> Any:
+    """Scrubs secrets from string values (and keys) of a JSON-like structure, never from its syntax."""
+    if not _secret_values(secrets):
+        return value
+    if isinstance(value, str):
+        return _scrub(value, secrets)
+    if isinstance(value, Mapping):
+        return {_scrub_obj(k, secrets): _scrub_obj(v, secrets) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrub_obj(v, secrets) for v in value]
+    return value
+
+
+def _scrub_event(event: Event, secrets: Sequence[Any]) -> Event:
+    if not _secret_values(secrets):
+        return event
+    return dataclasses.replace(event, payload=_scrub_obj(dict(event.payload), secrets))
 
 
 def _plan(job: Mapping[str, Any]) -> RunPlan:
@@ -118,13 +156,25 @@ def validate_job(job: Any) -> None:
     engine = job.get("engine")
     if not isinstance(engine, Mapping) or not isinstance(engine.get("id"), str):
         raise JobError("'engine' must be an object with an 'id'.")
+    if not isinstance(engine.get("config", {}), Mapping):
+        raise JobError("'engine.config' must be an object.")
     workload = job.get("workload")
     if not isinstance(workload, Mapping) or len(set(workload) & {"benchmark", "custom_sql"}) != 1:
         raise JobError("'workload' must contain exactly one of 'benchmark' or 'custom_sql'.")
-    if "benchmark" in workload and not isinstance(workload["benchmark"].get("id"), str):
-        raise JobError("'workload.benchmark' needs an 'id'.")
-    if "custom_sql" in workload and not isinstance(workload["custom_sql"].get("queries"), list):
-        raise JobError("'workload.custom_sql' needs a 'queries' list.")
+    if "benchmark" in workload:
+        benchmark = workload["benchmark"]
+        if not isinstance(benchmark, Mapping) or not isinstance(benchmark.get("id"), str):
+            raise JobError("'workload.benchmark' must be an object with an 'id'.")
+        if not isinstance(benchmark.get("config", {}), Mapping):
+            raise JobError("'workload.benchmark.config' must be an object.")
+        if benchmark.get("mode") == "load":
+            raise JobError("mode 'load' runs no queries; the runner supports query modes only.")
+    if "custom_sql" in workload:
+        custom = workload["custom_sql"]
+        if not isinstance(custom, Mapping) or not isinstance(custom.get("queries"), list):
+            raise JobError("'workload.custom_sql' must be an object with a 'queries' list.")
+    if not isinstance(job.get("session_settings", {}) or {}, Mapping):
+        raise JobError("'session_settings' must be an object.")
     _plan(job)
 
 
@@ -144,30 +194,40 @@ def run_job(
     secrets: list = []
     environ = os.environ if environ is None else environ
     engine_config = resolve_env_refs(job["engine"].get("config") or {}, environ, secrets)
+    session_settings = resolve_env_refs(job.get("session_settings") or {}, environ, secrets) or None
+    benchmark_config = None
+    if "benchmark" in job["workload"]:
+        benchmark_config = dict(resolve_env_refs(job["workload"]["benchmark"].get("config") or {}, environ, secrets))
     plan = _plan(job)
-    session_settings = job.get("session_settings") or None
     workload_spec = job["workload"]
     started_at = datetime.now(timezone.utc)
 
     def scrubbed_observer(event: Event) -> None:
         if observer is not None:
-            observer(event)
+            observer(_scrub_event(event, secrets))
 
     engine = create_engine(job["engine"]["id"], engine_config)
     try:
         if "benchmark" in workload_spec:
             spec = workload_spec["benchmark"]
-            config = resolve_env_refs(spec.get("config") or {}, environ, secrets)
-            benchmark = create_benchmark(spec["id"], engine, config)
+            if job.get("run_id") is not None:
+                benchmark_config.setdefault("run_id", job["run_id"])
+            benchmark = create_benchmark(spec["id"], engine, benchmark_config)
             mode = spec.get("mode") or ("query" if spec["id"] == "dbolympics" else "power_test")
-            benchmark.run(
-                mode=mode,
-                observer=scrubbed_observer,
-                cancellation=cancellation,
-                plan=plan,
-                session_settings=session_settings,
-            )
-            result = benchmark.last_run_result
+            try:
+                benchmark.run(
+                    mode=mode,
+                    observer=scrubbed_observer,
+                    cancellation=cancellation,
+                    plan=plan,
+                    session_settings=session_settings,
+                )
+            except NotImplementedError as error:
+                # e.g. an engine-specific implementation without runner support: a job problem.
+                raise JobError(str(error)) from error
+            result = getattr(benchmark, "last_run_result", None)
+            if result is None:
+                raise JobError("The job ran no queries (empty query list?).")
         else:
             spec = workload_spec["custom_sql"]
             workload = custom_sql_workload(
@@ -184,7 +244,7 @@ def run_job(
                     observer=scrubbed_observer,
                     cancellation=cancellation,
                     run_id=job.get("run_id"),
-                    secrets=secrets,
+                    secrets=_secret_values(secrets),
                 ).run()
             finally:
                 session.close()
@@ -205,7 +265,7 @@ def run_job(
         "outcome": result.outcome,
         "run": result.to_dict(),
     }
-    return json.loads(_scrub(dumps(payload), secrets)) if secrets else payload
+    return _scrub_obj(json.loads(dumps(payload)), secrets)
 
 
 class _JsonLinesObserver:
@@ -219,7 +279,7 @@ class _JsonLinesObserver:
     def __call__(self, event: Event) -> None:
         if self._file is None:
             return
-        line = _scrub(event.to_json(), self._secrets)
+        line = dumps(_scrub_obj(event.to_dict(), self._secrets))
         with self._lock:
             self._file.write(line + "\n")
             self._file.flush()
@@ -244,22 +304,60 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Mapping[str, st
         secrets: list = []
         resolve_env_refs(job["engine"].get("config") or {}, environ, secrets)
         resolve_env_refs((job["workload"].get("benchmark") or {}).get("config") or {}, environ, secrets)
+        resolve_env_refs(job.get("session_settings") or {}, environ, secrets)
+        observer = _JsonLinesObserver(args.events, secrets)
     except (OSError, json.JSONDecodeError, JobError) as error:
         print(f"Invalid job: {error}", file=sys.stderr)
         return EXIT_INVALID_JOB
 
     token = CancellationToken()
+    in_query_phase = {"active": False}
+
+    def tracking_observer(event: Event) -> None:
+        if event.type == "run_started":
+            in_query_phase["active"] = True
+        elif event.type == "run_completed":
+            in_query_phase["active"] = False
+        observer(event)
 
     def on_signal(signum, frame):
-        token.cancel(f"signal {signal.Signals(signum).name}")
+        name = signal.Signals(signum).name
+        first = not token.cancelled
+        token.cancel(f"signal {name}")
+        if first and in_query_phase["active"]:
+            return  # the runner cancels the running query and finishes cleanly
+        raise _StopNow(name)
 
     for name in ("SIGTERM", "SIGINT"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), on_signal)
 
-    observer = _JsonLinesObserver(args.events, secrets)
+    def write_result(payload) -> int:
+        text = json.dumps(payload, sort_keys=True, indent=2) + "\n"
+        try:
+            if args.result:
+                with open(args.result, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+            else:
+                sys.stdout.write(text)
+        except OSError as error:
+            print(f"Runner error: could not write result: {error}", file=sys.stderr)
+            return EXIT_RUNNER_ERROR
+        return EXIT_CODES.get(payload["outcome"], EXIT_RUNNER_ERROR)
+
     try:
-        result = run_job(job, observer=observer, cancellation=token, environ=environ)
+        result = run_job(job, observer=tracking_observer, cancellation=token, environ=environ)
+    except _StopNow as stop:
+        print(f"Stopped by signal {stop} outside the query phase.", file=sys.stderr)
+        return write_result(
+            {
+                "schema": RESULT_SCHEMA,
+                "engine_id": job["engine"]["id"],
+                "outcome": "cancelled",
+                "cancel_reason": f"signal {stop}",
+                "run": None,
+            }
+        )
     except (JobError, ConfigError) as error:
         print(f"Invalid job: {_scrub(str(error), secrets)}", file=sys.stderr)
         return EXIT_INVALID_JOB
@@ -268,14 +366,7 @@ def main(argv: Optional[Sequence[str]] = None, environ: Optional[Mapping[str, st
         return EXIT_RUNNER_ERROR
     finally:
         observer.close()
-
-    text = json.dumps(result, sort_keys=True, indent=2) + "\n"
-    if args.result:
-        with open(args.result, "w", encoding="utf-8") as handle:
-            handle.write(text)
-    else:
-        sys.stdout.write(text)
-    return EXIT_CODES.get(result["outcome"], EXIT_RUNNER_ERROR)
+    return write_result(result)
 
 
 if __name__ == "__main__":
