@@ -253,3 +253,31 @@ row only after validation status is known (LB-VAL-05). Validation methods themse
    on demand. The legacy Delta sink keeps working through the legacy mapping.
 3. **Default capture**: `discard`. When validation is requested and a reference exists, the runner
    uses `bounded:<n>` with `n` = reference row count + 1 (enough to detect extra rows).
+
+## Implementation decisions (task 4.1/4.2, recorded without review per instruction)
+
+- **Batches**: `QueryHandle.batches()` may yield `pyarrow.RecordBatch` or a sequence of row tuples
+  (row-oriented SDKs such as e6data); `len(batch)` is the row count. Avoids forcing an Arrow
+  conversion inside the timing boundary for SDKs that return rows.
+- **Connection errors** (`ExecutionError(category="connection")`) are recorded as `unknown`, like
+  `category="unknown"`: the statement may have reached the engine, so it is never retried.
+- **Retries** apply only to `failed`; `timed_out`, `cancelled` and `unknown` are never retried.
+- **Deadline without native cancel**: if the adapter cannot cancel and the query completes after
+  the deadline, the attempt stays `succeeded` with its true duration,
+  `cancel_outcome="unsupported"` and `extensions.lakebench.deadline_exceeded=true`.
+- **Observer policy "raise"** during the in-boundary `native_handle` event aborts that attempt
+  without a record; for all other events the current attempt is recorded first.
+- **Run outcome** values: `completed`, `completed_with_failures` (some measured attempt's final
+  status is not `succeeded`), `failed` (stop_on_error or observer "raise"), `cancelled`.
+  Scheduled-but-not-run items are listed as `phase:repetition:query_id`.
+- **Shuffled order** is drawn once per run from `seed` and reused for every pass.
+- **Legacy mapping** (`to_timer_results`) reports a wrong-result validation as `success=False`,
+  matching the existing dbOlympics behaviour.
+- **Cancel accepted, stream ends quietly**: if the watcher fired and the handle reported
+  `confirmed` or `requested`, an attempt whose stream ended without an error is recorded as
+  `cancelled`/`timed_out`, not `succeeded`, because the result may be partial. Only a handle
+  answering `already_completed` (or `unsupported`/`unknown`) keeps a completed attempt
+  `succeeded`.
+- **Legacy adapter** cancellation is `unsupported` (its query has finished inside `submit`).
+- **Engine timings** are read before `handle.close()`; that read is excluded from
+  `client_duration_ns`.
