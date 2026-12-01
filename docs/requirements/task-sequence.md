@@ -154,3 +154,6 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - Still open: 2.5 (largely covered by `SUPPORTS_LOAD` and query-only engines), 6.1, 6.3, 7.2-7.4.
   Nothing is live-qualified; e6data, DBSQL, Snowflake and Galaxy need real endpoints (deferred
   by the user).
+- 2026-12-02: 7.3 runner in review: `python -m lakebench_api.runner` job files (`lakebench.job/1`),
+  JSONL events, exit codes, SIGTERM cancellation, `$env` secret references scrubbed from outputs;
+  `docker/runner/Dockerfile` per engine extra. T-10 parity tested; `docker stop` verified.
