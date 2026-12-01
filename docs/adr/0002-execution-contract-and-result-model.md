@@ -298,3 +298,12 @@ row only after validation status is known (LB-VAL-05). Validation methods themse
   still running cancels it first and never closes a cursor under a running `execute()`.
 - **DuckDB cancel race**: DuckDB clears an interrupt issued before a query starts, so the handle
   also enforces a pending cancel before execution and between batches.
+- **Snowflake (task 5.3)**: the blocking `Cursor.execute()` publishes `sfqid` only with the
+  result, so sessions submit with `Cursor.execute_async()` (ID on acceptance), poll
+  `get_query_status` on a helper thread (sleep `clamp(0.02 x elapsed, 10 ms, 500 ms)`,
+  recorded as `lakebench.status_poll`) and load the same query's result with
+  `Cursor.query_result(sfqid)`; `get_results_from_sfqid` is avoided (0.5-5 s back-off, and a
+  `RESULT_SCAN` re-query in 4.x). Cancel is `SYSTEM$CANCEL_QUERY` on a separate cursor,
+  bounded and mapped to `confirmed` only when the status afterwards is `ABORTED`.
+  `USE_CACHED_RESULT=FALSE` is a login session parameter of each per-session connection and
+  is read back on open. Not qualified: no Snowflake account.

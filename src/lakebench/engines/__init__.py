@@ -11,5 +11,6 @@ from .fabric_spark import FabricSpark
 from .hdi_spark import HDISpark
 from .polars import Polars
 from .sail import Sail
+from .snowflake import Snowflake
 from .spark import Spark
 from .synapse_spark import SynapseSpark

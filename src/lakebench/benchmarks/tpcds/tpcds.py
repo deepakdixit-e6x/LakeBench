@@ -8,6 +8,7 @@ from ...engines.e6data import E6Data
 from ...engines.fabric_data_warehouse import FabricDataWarehouse
 from ...engines.polars import Polars
 from ...engines.sail import Sail
+from ...engines.snowflake import Snowflake
 from ...engines.spark import Spark
 from .._load_and_query import _LoadAndQuery
 from .._load_and_query._query_normalizers import TPC_ANSI_READ_DIALECT
@@ -79,6 +80,7 @@ class TPCDS(_LoadAndQuery):
         Spark: None,
         DuckDB: None,
         E6Data: None,
+        Snowflake: None,
         Daft: None,
         Polars: None,
         Sail: None,

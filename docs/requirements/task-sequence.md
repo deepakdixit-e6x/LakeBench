@@ -134,6 +134,10 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-02: in progress: #13 DataFusion (5.1, review fixes underway); ClickHouse (5.4, tested
   against clickhouse-server in Docker). Then Trino/Galaxy (5.2) and Snowflake (5.3), which can only
   be tested with fakes until credentials exist.
+- 2026-12-02: 5.3 Snowflake in review on `feature/snowflake-engine`: query-only adapter over
+  snowflake-connector-python 4.8.0 (`execute_async` for the query ID on submit, status polling,
+  `SYSTEM$CANCEL_QUERY`, result cache off by default, exact decimals). Not qualified: no
+  Snowflake account; tested with a fake connector. `lakebench_api` spec `snowflake`.
 - Still open: 2.5 (largely covered by `SUPPORTS_LOAD` and query-only engines), 6.1, 6.3, 6.4, 7.x.
   Nothing is live-qualified; e6data, DBSQL, Snowflake and Galaxy need real endpoints (deferred
   by the user).

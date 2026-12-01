@@ -14,6 +14,7 @@ LakeBench engines provide a consistent benchmark interface while preserving each
 | Fabric Data Warehouse | `lakebench[fabric_data_warehouse]` | Microsoft Fabric | [Fabric Data Warehouse](fabric-data-warehouse/README.md) | — |
 | DuckDB | `lakebench[duckdb]` | Local or notebook runtime | [DuckDB](duckdb/README.md) | [Report](../../reports/coverage/duckdb.md) |
 | DataFusion | `lakebench[datafusion]` | Embedded, existing Delta or Parquet tables (query only) | [DataFusion](datafusion/README.md) | Unit and small-data tests; scale qualification pending |
+| Snowflake | `lakebench[snowflake]` | Existing Snowflake warehouse, existing tables (query only) | [Snowflake](snowflake/README.md) | Unit tests with a fake connector; not qualified (no account) |
 | Polars | `lakebench[polars]` | Local or notebook runtime | [Polars](polars/README.md) | [Report](../../reports/coverage/polars.md) |
 | Daft | `lakebench[daft]` | Local or notebook runtime | [Daft](daft/README.md) | [Report](../../reports/coverage/daft.md) |
 | Sail | `lakebench[sail]` | Local or notebook runtime | [Sail](sail/README.md) | [Report](../../reports/coverage/sail.md) |
