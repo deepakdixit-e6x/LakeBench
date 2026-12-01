@@ -15,3 +15,4 @@ from .sail import Sail
 from .snowflake import Snowflake
 from .spark import Spark
 from .synapse_spark import SynapseSpark
+from .trino import StarburstGalaxy, Trino

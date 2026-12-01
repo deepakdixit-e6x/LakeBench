@@ -79,6 +79,7 @@ LakeBench supports multiple lakehouse compute engines. Each benchmark scenario d
 | [DuckDB](docs/engines/duckdb/README.md) |    ✅    |   ✅   |   ✅  |    ✅    |
 | [DataFusion (existing tables, query only)](docs/engines/datafusion/README.md) | — | Query | Query | Query |
 | [Snowflake (existing tables, query only; not qualified)](docs/engines/snowflake/README.md) | — | Query | Query | Query |
+| [Trino / Starburst Galaxy (existing tables, query only)](docs/engines/trino/README.md) | — | Query | Query | Query |
 | [Polars](docs/engines/polars/README.md) |    ✅    |   ⚠️   |   ⚠️  |    ⚠️    |
 | [Daft](docs/engines/daft/README.md) |    ❌    |   ❌   |   ❌  |    ⚠️    |
 | [Sail](docs/engines/sail/README.md) |    ✅    |   ✅   |   ✅  |    ✅    |
