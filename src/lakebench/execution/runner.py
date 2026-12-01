@@ -342,7 +342,7 @@ class WorkloadRunner:
             watcher.stop()
             raise
         except Exception as exc:
-            native_id = native_id or getattr(exc, "native_id", None)
+            native_id = getattr(handle, "native_id", None) or getattr(exc, "native_id", None) or native_id
             status, error = self._classify(exc, watcher.reason)
         end_ns = time.perf_counter_ns()
         completed_at = _utcnow()
