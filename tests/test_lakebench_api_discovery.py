@@ -11,6 +11,7 @@ api = pytest.importorskip("lakebench_api", reason="lakebench_api requires Python
 
 SDK_MODULES = (
     "e6data_python_connector",
+    "snowflake",
     "databricks",
     "datafusion",
     "duckdb",
@@ -84,6 +85,7 @@ def test_discovery_without_optional_sdks():
         "datafusion": False,
         "duckdb": False,
         "e6data": False,
+        "snowflake": False,
     }
     assert result["available"] == []
     assert result["benchmarks"] == ["clickbench", "dbolympics", "tpcds", "tpch"]
@@ -93,7 +95,7 @@ def test_discovery_without_optional_sdks():
 
 def test_discovery_does_not_import_installed_sdks():
     result = _discover(block=False)
-    assert sorted(result["engines"]) == ["databricks_sql_warehouse", "datafusion", "duckdb", "e6data"]
+    assert sorted(result["engines"]) == ["databricks_sql_warehouse", "datafusion", "duckdb", "e6data", "snowflake"]
     assert result["loaded_sdks"] == []
 
 
@@ -119,7 +121,13 @@ def test_submodule_lookup_does_not_import_parent_package(tmp_path, monkeypatch):
 
 def test_engine_descriptors_are_sorted_and_versioned():
     descriptors = api.describe_engines()
-    assert [d.engine_id for d in descriptors] == ["databricks_sql_warehouse", "datafusion", "duckdb", "e6data"]
+    assert [d.engine_id for d in descriptors] == [
+        "databricks_sql_warehouse",
+        "datafusion",
+        "duckdb",
+        "e6data",
+        "snowflake",
+    ]
     for descriptor in descriptors:
         assert descriptor.descriptor_version == 1
         assert descriptor.spec_version == 1
@@ -131,3 +139,6 @@ def test_engine_descriptors_are_sorted_and_versioned():
     datafusion = descriptors[1]
     assert (datafusion.mode, datafusion.sql_rendering_profile) == ("embedded", "postgres")
     assert (datafusion.capabilities.streaming, datafusion.capabilities.cancellation) == ("batches", "cooperative")
+    snowflake = descriptors[4]
+    assert (snowflake.mode, snowflake.flavor, snowflake.sql_rendering_profile) == ("remote", "warehouse", "snowflake")
+    assert snowflake.capabilities.supports_load is False and snowflake.capabilities.table_formats == ()

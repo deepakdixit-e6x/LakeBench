@@ -14,6 +14,12 @@ def _session_info(engine_id):
         return _e6_engine(FakeE6Cursor()).open_session().session_info
     if engine_id == "databricks_sql_warehouse":
         return _dbsql_engine([FakeDbsqlCursor()]).open_session().session_info
+    if engine_id == "snowflake":
+        from tests.test_snowflake_engine import _engine
+
+        session = _engine().open_session()
+        session.close()
+        return session.session_info
     if engine_id == "datafusion":
         pytest.importorskip("datafusion")
         import tempfile
@@ -32,7 +38,7 @@ def _session_info(engine_id):
     return engine.open_session().session_info
 
 
-@pytest.mark.parametrize("engine_id", ["e6data", "databricks_sql_warehouse", "duckdb", "datafusion"])
+@pytest.mark.parametrize("engine_id", ["e6data", "databricks_sql_warehouse", "duckdb", "datafusion", "snowflake"])
 def test_declared_capabilities_match_session_info(engine_id):
     from lakebench_api import describe_engines
 

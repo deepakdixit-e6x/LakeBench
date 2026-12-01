@@ -73,6 +73,17 @@ schemas created with quoted lower/mixed-case names will not be found. ClickBench
 mixed-case column names (`SearchPhrase`, `EventTime`, ...) likewise assume an unquoted
 (upper-case) table definition.
 
+## Service configuration (`lakebench_api`)
+
+`lakebench_api` describes the engine as `snowflake` (flavor `warehouse`, rendering profile
+`snowflake`, query-only, `native_query_handle = "on_submit"`, `cancellation = "native"`).
+Its configuration schema has the context fields above and one `auth` alternative per
+method: `password` (`password`), `key_pair` (`private_key_file` or `private_key`, optional
+`private_key_passphrase`), `oauth` (`token`) and `pat` (`token`). Password, private key,
+passphrase, tokens and `connection_options` are marked secret (`writeOnly`,
+`x-lakebench-secret`); `connection_options` rejects the named connection arguments and
+`session_parameters` rejects `USE_CACHED_RESULT` and `QUERY_TAG`.
+
 ## Result cache
 
 Snowflake serves a repeated identical query from its 24-hour result cache without running

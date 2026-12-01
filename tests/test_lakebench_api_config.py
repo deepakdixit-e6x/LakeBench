@@ -194,6 +194,13 @@ def test_secret_annotations():
         "datafusion": ("storage_options",),
         "duckdb": ("storage_options",),
         "e6data": ("auth.token", "connection_options"),
+        "snowflake": (
+            "auth.password",
+            "auth.private_key",
+            "auth.private_key_passphrase",
+            "auth.token",
+            "connection_options",
+        ),
     }
     with pytest.raises(ValueError, match="cannot declare a default"):
         api.ConfigField("token", "string", secret=True, default="x")
@@ -331,7 +338,7 @@ def _full_config(spec):
     return config
 
 
-@pytest.mark.parametrize("engine_id", ["e6data", "duckdb", "databricks_sql_warehouse", "datafusion"])
+@pytest.mark.parametrize("engine_id", ["e6data", "duckdb", "databricks_sql_warehouse", "datafusion", "snowflake"])
 def test_builtin_spec_matches_engine_class(engine_id):
     spec = api.registry.get_engine_spec(engine_id)
     engine_class = api.load_object(spec.engine_class_path)
@@ -440,6 +447,7 @@ def test_failed_builtin_load_is_retried(monkeypatch):
         "datafusion",
         "duckdb",
         "e6data",
+        "snowflake",
     ]
 
 
