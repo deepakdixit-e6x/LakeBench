@@ -72,3 +72,43 @@ def test_post_results_always_drains_timer_results():
 
     assert len(benchmark.results) == 1
     assert timer.results == []
+
+
+def _real_benchmark(engine):
+    return _TestBenchmark(engine, scenario_name="s", input_parquet_folder_uri=None, result_table_uri=None)
+
+
+def test_benchmarks_own_separate_timers():
+    """Constructing a benchmark must not clear another benchmark's pending results (T-04)."""
+    from lakebench.engines.duckdb import DuckDB
+    from tests.conftest import _uninitialized_engine
+
+    first = _real_benchmark(_uninitialized_engine(DuckDB))
+    with first.timer(phase="Query", test_item="q1"):
+        pass
+
+    second = _real_benchmark(_uninitialized_engine(DuckDB))
+    with second.timer(phase="Query", test_item="q2"):
+        pass
+
+    assert first.timer is not second.timer
+    assert first.timer is not timer
+    assert [r[1] for r in first.timer.results] == ["q1"]
+    assert [r[1] for r in second.timer.results] == ["q2"]
+
+
+def test_posted_rows_snapshot_engine_properties():
+    from lakebench.engines.duckdb import DuckDB
+    from tests.conftest import _uninitialized_engine
+
+    engine = _uninitialized_engine(DuckDB)
+    engine.get_job_cost = lambda duration_ms: None
+    engine.extended_engine_metadata = {"k": "before"}
+    benchmark = _real_benchmark(engine)
+    with benchmark.timer(phase="Query", test_item="q1"):
+        pass
+    benchmark.post_results()
+    engine.extended_engine_metadata["k"] = "after"
+
+    assert benchmark.results[0]["engine_properties"] == {"k": "before"}
+    assert benchmark.timer.results == []

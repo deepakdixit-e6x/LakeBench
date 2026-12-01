@@ -1,6 +1,6 @@
 import logging
 
-from lakebench.utils.timer import timer
+from lakebench.utils.timer import Timer, timer
 
 
 def test_timer_log_includes_sub_phase(caplog):
@@ -33,3 +33,64 @@ def test_timer_error_log_includes_sub_phase(caplog):
             raise RuntimeError("failed")
 
     assert "Error during Load - optimize - lineitem" in caplog.text
+
+
+def test_duration_uses_monotonic_clock_not_wall_clock(monkeypatch):
+    """A wall-clock jump during a timed block must not change the measured duration (LB-TIME-01)."""
+    from lakebench.utils import timer as timer_module
+
+    wall = iter([1_000_000.0, 0.0])  # wall clock jumps backwards by ~11.5 days
+    monkeypatch.setattr(timer_module.time, "time", lambda: next(wall))
+    ticks = iter([5_000_000_000, 5_250_000_000])  # 250 ms of monotonic time
+    monkeypatch.setattr(timer_module.time, "perf_counter_ns", lambda: next(ticks))
+
+    t = Timer()
+    with t(phase="Query", test_item="q1"):
+        pass
+
+    assert t.results[0][4] == 250
+
+
+def test_timer_instances_do_not_share_results():
+    """Separate timers neither see nor clear each other's results (LB-EXEC-07, T-04)."""
+    first, second = Timer(), Timer()
+
+    with first(phase="Query", test_item="q1"):
+        pass
+    with second(phase="Query", test_item="q1"):
+        pass
+    second.clear_results()
+
+    assert len(first.results) == 1
+    assert first.results[0][5] == 1
+    assert second.results == []
+
+
+def test_iteration_counts_are_per_timer():
+    first, second = Timer(), Timer()
+    for _ in range(2):
+        with first(phase="Query", test_item="q1"):
+            pass
+    with second(phase="Query", test_item="q1"):
+        pass
+
+    assert [r[5] for r in first.results] == [1, 2]
+    assert second.results[0][5] == 1
+
+
+def test_failed_block_is_recorded_as_unsuccessful():
+    t = Timer()
+    with t(phase="Query", test_item="q1"):
+        raise ValueError("")
+
+    assert t.results[0][6] is False
+
+
+def test_module_level_timer_is_kept_for_compatibility():
+    timer.clear_results()
+    with timer(phase="Query", test_item="q1"):
+        pass
+
+    assert len(timer.results) == 1
+    timer.clear_results()
+    assert timer.results == []
