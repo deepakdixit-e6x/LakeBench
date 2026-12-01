@@ -31,6 +31,10 @@ deployable package used by the benchmarking service.
   unrelated lock refreshes.
 - PRs marked `Upstreamable: Yes|Maybe` keep dependency changes in `pyproject.toml`/`uv.lock`
   minimal so they can be cherry-picked onto `main`.
-- The upstream lock pins registry URLs from Microsoft's package feed. A local `uv lock` may rewrite
-  them to pypi.org and bump the lock `revision`; do not commit that churn. Edit only the entries a
-  PR actually changes, then confirm with `uv lock --check`.
+- The upstream lock pins registry URLs from Microsoft's public package feed. A plain local
+  `uv lock` rewrites them to pypi.org and bumps the lock `revision`; do not commit that churn.
+  Lock against the same feed instead:
+
+  ```bash
+  UV_DEFAULT_INDEX=https://packagefeedproxy.microsoft.io/pypi/simple uv lock
+  ```
