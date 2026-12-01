@@ -117,3 +117,7 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
   `tests/test_tpc_native_format.py` and only occur on macOS arm64 (no bundled tpcgen-cli binary);
   they pass on Linux CI.
 - 2026-12-01: 0.3 merged (#1), 1.1 merged (#2), 1.2 in review.
+- 2026-12-01: 3.1 accepted (ADR-0001). 3.2-3.6 in review on `feature/lakebench-api-discovery`:
+  `src/lakebench_api` descriptors, config schemas, registry/factories, specs for `e6data`,
+  `duckdb`, `databricks_sql_warehouse` and the four benchmarks; T-01, T-11, T-12 tests.
+  Implementation decisions are recorded in ADR-0001.
