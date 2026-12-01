@@ -35,6 +35,7 @@ class DuckDB(BaseEngine):
     SUPPORTS_ONELAKE = True
     SUPPORTS_SCHEMA_PREP = True
     SUPPORTS_MOUNT_PATH = True
+    REQUIRES_TABLE_REGISTRATION = True
     REQUIRED_MODULES = (
         "duckdb",
         "deltalake",

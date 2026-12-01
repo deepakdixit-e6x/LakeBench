@@ -77,6 +77,7 @@ LakeBench supports multiple lakehouse compute engines. Each benchmark scenario d
 | [Fabric Data Warehouse](docs/engines/fabric-data-warehouse/README.md) |    ✅    |   ✅   |   ✅  |    ✅    |
 | [Databricks SQL Warehouse](docs/engines/databricks-sql-warehouse/README.md) |    ✅    |   ✅   |   ✅  |    ✅    |
 | [DuckDB](docs/engines/duckdb/README.md) |    ✅    |   ✅   |   ✅  |    ✅    |
+| [DataFusion (existing tables, query only)](docs/engines/datafusion/README.md) | — | Query | Query | Query |
 | [Polars](docs/engines/polars/README.md) |    ✅    |   ⚠️   |   ⚠️  |    ⚠️    |
 | [Daft](docs/engines/daft/README.md) |    ❌    |   ❌   |   ❌  |    ⚠️    |
 | [Sail](docs/engines/sail/README.md) |    ✅    |   ✅   |   ✅  |    ✅    |

@@ -34,6 +34,7 @@ class Polars(BaseEngine):
     SUPPORTS_ONELAKE = True
     SUPPORTS_SCHEMA_PREP = False
     SUPPORTS_MOUNT_PATH = True
+    REQUIRES_TABLE_REGISTRATION = True
     REQUIRED_MODULES = (
         "polars",
         "deltalake",
