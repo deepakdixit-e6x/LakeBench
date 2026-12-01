@@ -40,6 +40,9 @@ _AWS_SERVERLESS_SQL_REGION_SUFFIXES = {
 
 
 _SETTING_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+#: `SET key = value` keeps the value text literally (quotes included), so values are
+#: validated instead of quoted.
+_SETTING_VALUE = re.compile(r"^[A-Za-z0-9_.:/+\-]+$")
 
 
 def _classify_dbsql_error(error: BaseException, native_id: Optional[str]) -> BaseException:
@@ -58,23 +61,31 @@ class DatabricksSQLWarehouseSession:
     `Cursor.cancel()` may be called from another thread, so execution runs on a helper
     thread to expose the statement ID on submit and support cancellation.
 
-    `settings` are applied with `SET` on open and `RESET` on close.
+    `settings` are applied with `SET key = value` on open; on close each key is set back to
+    the value read before the change (or `RESET` when it could not be read).
     """
 
     def __init__(self, engine: "DatabricksSQLWarehouse", settings: Optional[Mapping[str, str]] = None):
         self.engine = engine
-        self._applied = []
+        self._applied = []  # (name, previous value or None)
         try:
             for name, value in (settings or {}).items():
+                value = str(value)
                 if not _SETTING_NAME.match(name):
                     raise ExecutionError(f"Invalid session setting name: {name!r}", category="client")
-                literal = str(value).replace("\\", "\\\\").replace("'", "\\'")
-                engine.execute_sql_statement(f"SET {name} = '{literal}'")
-                self._applied.append(name)
+                if not _SETTING_VALUE.match(value):
+                    raise ExecutionError(f"Unsupported value for session setting {name!r}", category="client")
+                previous = self._read_setting(name)
+                engine.execute_sql_statement(f"SET {name} = {value}")
+                self._applied.append((name, previous))
         except BaseException:
             self._reset()
             raise
         effective = {"catalog": engine.catalog_name, "schema": engine.schema_name}
+        caching = getattr(engine, "result_caching_enabled", None)
+        if caching is not None:
+            # Decides whether timings reflect execution or the result cache.
+            effective["use_cached_result"] = str(caching).lower()
         effective.update({name: str(value) for name, value in (settings or {}).items()})
         self.session_info = SessionInfo(
             engine_id="databricks_sql_warehouse",
@@ -93,12 +104,24 @@ class DatabricksSQLWarehouseSession:
             cancellation="native",
         )
 
+    def _read_setting(self, name: str) -> Optional[str]:
+        try:
+            frame = self.engine.execute_sql_query(f"SET {name}", return_data=True)
+            value = str(frame.iloc[0, -1])
+        except Exception:
+            logger.debug("Could not read session setting %s", name, exc_info=True)
+            return None
+        return value if _SETTING_VALUE.match(value) else None
+
     def _reset(self):
-        for name in reversed(self._applied):
+        for name, previous in reversed(self._applied):
             try:
-                self.engine.execute_sql_statement(f"RESET {name}")
+                if previous is None:
+                    self.engine.execute_sql_statement(f"RESET {name}")
+                else:
+                    self.engine.execute_sql_statement(f"SET {name} = {previous}")
             except Exception:
-                logger.warning("Could not reset session setting %s", name, exc_info=True)
+                logger.warning("Could not restore session setting %s", name, exc_info=True)
         self._applied = []
 
     def submit(self, sql: str, *, kind: str = "query", tag: Optional[str] = None, deadline: Optional[float] = None):
@@ -120,6 +143,8 @@ class DatabricksSQLWarehouseSession:
                 read_native_id=lambda: getattr(cursor, "query_id", None),
                 fetch=fetch,
                 cancel=lambda native_id: cursor.cancel(),
+                cancel_needs_id=False,  # Cursor.cancel() also handles backends without an early ID
+                deadline=deadline,
                 close=cursor.close,
                 classify=_classify_dbsql_error,
                 thread_name="lakebench-dbsql-execute",
@@ -229,6 +254,7 @@ class DatabricksSQLWarehouse(BaseEngine):
         self.cloud_provider = normalize_cloud_provider(metastore_cloud)
         self.region = metastore_region
 
+        self.result_caching_enabled = enable_result_caching
         if not enable_result_caching:
             self.execute_sql_statement("SET use_cached_result = False")
 

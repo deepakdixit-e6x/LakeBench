@@ -289,5 +289,12 @@ row only after validation status is known (LB-VAL-05). Validation methods themse
   documented as thread-safe. Cancellation is reported as `requested` (neither SDK confirms).
   DuckDB starts execution in `batches()` (after the watcher is attached) and cancels with
   `connection.interrupt()`; it has no native query ID. Session settings: DuckDB `SET`s and
-  restores previous values on close; Databricks `SET`s and `RESET`s; e6data accepts none yet.
-  None of this is live-qualified.
+  restores previous values on close; Databricks `SET key = value` (values validated, not quoted,
+  because the value text is stored literally) and restores the previously read value, or
+  `RESET` if it could not be read; e6data accepts none yet. None of this is live-qualified.
+- **Submit never blocks indefinitely for an ID**: `ThreadedExecuteHandle` waits at most
+  `id_wait_s` (1 s, capped by the deadline) for the SDK to publish an ID, so the watcher can
+  always cancel. Cancel uses the live ID (SDKs may re-prepare). Closing a handle whose query is
+  still running cancels it first and never closes a cursor under a running `execute()`.
+- **DuckDB cancel race**: DuckDB clears an interrupt issued before a query starts, so the handle
+  also enforces a pending cancel before execution and between batches.

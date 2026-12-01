@@ -63,3 +63,22 @@ def test_duckdb_sql_error_is_failed_and_session_remains_usable(duck_engine):
     session = open_session(duck_engine)
     result = _run(session, "SELECT * FROM missing_table", "SELECT 1")
     assert [a.status for a in result.attempts] == ["failed", "succeeded"]
+
+
+def test_duckdb_cancel_before_start_is_enforced(duck_engine):
+    handle = duck_engine.open_session().submit("SELECT 1")
+    assert handle.cancel().value == "requested"
+    with pytest.raises(Exception, match="cancelled"):
+        list(handle.batches())
+
+
+def test_duckdb_cancel_after_completion_does_not_interrupt(duck_engine):
+    handle = duck_engine.open_session().submit("SELECT 1")
+    assert sum(len(b) for b in handle.batches()) == 1
+    assert handle.cancel().value == "already_completed"
+    assert duck_engine.duckdb.execute("SELECT 2").fetchone() == (2,)
+
+
+def test_duckdb_accepts_mixed_case_setting_names(duck_engine):
+    session = duck_engine.open_session({"TimeZone": "UTC"})
+    session.close()

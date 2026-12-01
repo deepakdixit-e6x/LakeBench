@@ -4,6 +4,7 @@ import logging
 import os
 import posixpath
 import re
+import threading
 from importlib.metadata import version
 from typing import Any, Dict, Iterator, Mapping, Optional
 
@@ -14,7 +15,7 @@ from .delta_rs import DeltaRs
 
 logger = logging.getLogger(__name__)
 
-_SETTING_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
+_SETTING_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 #: Settings recorded in every session's provenance even when not changed.
 _REPORTED_SETTINGS = ("threads", "memory_limit", "temp_directory", "max_temp_directory_size", "integer_division")
 
@@ -33,28 +34,44 @@ class DuckDBQueryHandle:
         self._sql = sql
         self._kind = kind
         self._batch_rows = batch_rows
+        self._lock = threading.Lock()
+        self._state = "pending"  # pending -> running -> done
         self._cancel_requested = False
-        self._finished = False
+
+    def _check_cancelled(self):
+        # An interrupt that lands just before DuckDB starts the query is cleared by DuckDB,
+        # so a pending cancel is also enforced here.
+        if self._cancel_requested:
+            raise ExecutionError("Query cancelled.", category="engine")
 
     def batches(self) -> Iterator[Any]:
-        if self._cancel_requested:
-            raise ExecutionError("Cancelled before execution started.", category="engine")
-        result = self._connection.execute(self._sql)
-        if self._kind == "query" and result.description is not None:
-            reader = (
-                result.to_arrow_reader(self._batch_rows)
-                if hasattr(result, "to_arrow_reader")
-                else result.fetch_record_batch(self._batch_rows)
-            )
-            for batch in reader:
-                yield batch
-        self._finished = True
+        with self._lock:
+            self._check_cancelled()
+            self._state = "running"
+        try:
+            result = self._connection.execute(self._sql)
+            self._check_cancelled()
+            if self._kind == "query" and result.description is not None:
+                reader = (
+                    result.to_arrow_reader(self._batch_rows)
+                    if hasattr(result, "to_arrow_reader")
+                    else result.fetch_record_batch(self._batch_rows)
+                )
+                for batch in reader:
+                    self._check_cancelled()
+                    yield batch
+        finally:
+            with self._lock:
+                self._state = "done"
 
     def cancel(self) -> CancelOutcome:
-        if self._finished:
-            return CancelOutcome.ALREADY_COMPLETED
-        self._cancel_requested = True
-        self._connection.interrupt()
+        with self._lock:
+            if self._state == "done":
+                return CancelOutcome.ALREADY_COMPLETED
+            self._cancel_requested = True
+            if self._state == "running":
+                # Only interrupt while this query owns the connection.
+                self._connection.interrupt()
         return CancelOutcome.REQUESTED
 
     def engine_timings(self) -> Dict[str, Optional[int]]:

@@ -20,7 +20,9 @@ def _classify_error(error: BaseException, native_id: Optional[str]) -> BaseExcep
     category = "connection" if code_name in ("UNAVAILABLE", "DEADLINE_EXCEEDED") else "engine"
     details = getattr(error, "details", None)
     message = details() if callable(details) else str(error)
-    return ExecutionError(message or type(error).__name__, category=category, code=code_name, native_id=native_id)
+    return ExecutionError(
+        message or type(error).__name__, category=category, code=code_name or type(error).__name__, native_id=native_id
+    )
 
 
 class E6DataSession:
@@ -56,6 +58,8 @@ class E6DataSession:
             return ThreadedExecuteHandle(
                 execute=lambda: cursor.execute(sql),
                 read_native_id=lambda: getattr(cursor, "_query_id", None),
+                id_from_result=lambda query_id: query_id,  # execute() returns the query ID
+                deadline=deadline,
                 fetch=cursor.fetchall_buffer,
                 cancel=cursor.cancel,
                 close=cursor.close,

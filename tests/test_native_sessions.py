@@ -229,19 +229,106 @@ def test_dbsql_deadline_cancels_running_statement():
     assert (attempt.status, attempt.cancel_outcome, attempt.native_id) == ("timed_out", "requested", "01f0-dbsql")
 
 
-def test_dbsql_session_settings_are_set_and_reset():
+def test_dbsql_session_settings_restore_previous_values():
+    import pandas as pd
+
     engine = _dbsql_engine([])
-    session = engine.open_session({"use_cached_result": "false", "ansi_mode": "true"})
-    assert session.session_info.settings["use_cached_result"] == "false"
+    engine.result_caching_enabled = False
+    previous = {"use_cached_result": "false", "ansi_mode": None}
+
+    def read(statement, return_data=False):
+        name = statement.split()[1]
+        if previous[name] is None:
+            raise RuntimeError("not set")
+        return pd.DataFrame([[name, previous[name]]], columns=["key", "value"])
+
+    engine.execute_sql_query = read
+    session = engine.open_session({"use_cached_result": "true", "ansi_mode": "true"})
+    assert session.session_info.settings["use_cached_result"] == "true"
     session.close()
     assert engine.statements == [
-        "SET use_cached_result = 'false'",
-        "SET ansi_mode = 'true'",
+        "SET use_cached_result = true",
+        "SET ansi_mode = true",
         "RESET ansi_mode",
-        "RESET use_cached_result",
+        "SET use_cached_result = false",
     ]
+
+
+def test_dbsql_session_records_engine_result_caching_state():
+    engine = _dbsql_engine([])
+    engine.result_caching_enabled = False
+    assert engine.open_session().session_info.settings["use_cached_result"] == "false"
+
+
+@pytest.mark.parametrize("value", ["'false'", "a b", "x;DROP"])
+def test_dbsql_session_rejects_values_that_would_be_stored_literally(value):
+    with pytest.raises(ExecutionError):
+        _dbsql_engine([]).open_session({"use_cached_result": value})
 
 
 def test_dbsql_session_rejects_injected_setting_names():
     with pytest.raises(ExecutionError):
         _dbsql_engine([]).open_session({"x; DROP TABLE t": "1"})
+
+
+# --- regressions from code review -------------------------------------------------------------
+
+
+class NoIdDbsqlCursor(FakeDbsqlCursor):
+    """A backend that publishes no ID before execute() returns (e.g. the kernel backend)."""
+
+    def execute(self, sql):
+        if self.cancelled.wait(self.exec_seconds):
+            raise RuntimeError("Operation canceled")
+        self.query_id = "late-id"
+
+
+def test_submit_returns_without_an_early_id_and_cancel_still_works():
+    cursor = NoIdDbsqlCursor(exec_seconds=5)
+    started = time.monotonic()
+    result = _run(_dbsql_engine([cursor]).open_session(), "SELECT 1", plan=RunPlan(query_timeout_s=0.2))
+    (attempt,) = result.attempts
+    assert attempt.status == "timed_out"
+    assert attempt.cancel_outcome == "requested"
+    assert time.monotonic() - started < 2
+
+
+def test_dbsql_never_uses_the_cursor_repr_as_an_id():
+    class ReturnsSelf(NoIdDbsqlCursor):
+        def execute(self, sql):
+            return self
+
+    attempt = _run(_dbsql_engine([ReturnsSelf(tables=(1,))]).open_session(), "SELECT 1").attempts[0]
+    assert attempt.status == "succeeded"
+    assert attempt.native_id is None
+
+
+def test_e6data_cancel_targets_the_live_query_id_after_re_prepare():
+    class Reprepares(FakeE6Cursor):
+        def execute(self, sql):
+            self._query_id = "first"
+            time.sleep(0.05)
+            self._query_id = "second"  # connector re_auth retried prepare
+            if self.cancelled.wait(5):
+                raise RuntimeError("Query cancelled")
+
+    cursor = Reprepares()
+    result = _run(_e6_engine(cursor).open_session(), "SELECT 1", plan=RunPlan(query_timeout_s=0.3))
+    assert cursor.cancel_ids == ["second"]
+    assert result.attempts[0].native_id == "second"
+
+
+def test_closing_an_unconsumed_handle_cancels_the_running_query():
+    cursor = FakeE6Cursor(exec_seconds=5)
+    handle = _e6_engine(cursor).open_session().submit("SELECT 1")
+    started = time.monotonic()
+    handle.close()
+    assert cursor.cancel_ids == ["e6-query-1"]
+    assert cursor.closed
+    assert time.monotonic() - started < 2
+
+
+def test_e6data_error_keeps_original_exception_type():
+    cursor = FakeE6Cursor(execute_error=ValueError("bad decode"))
+    attempt = _run(_e6_engine(cursor).open_session(), "SELECT 1").attempts[0]
+    assert attempt.error.code == "ValueError"
