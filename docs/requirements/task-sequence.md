@@ -25,8 +25,8 @@ Conventions:
 | # | Task | Upstream | Depends | Done when |
 |---|---|---|---|---|
 | 1.1 | PR `feature/e6data-query-runner` (`599e529`) → `e6-staging` | Yes | 0.1 | Merged; e6data tests pass |
-| 1.2 | Rebase dbOlympics (`f503ad5`) onto `e6-staging`, keeping it free of e6data dependency; move `run_e6data_dbolympics.py` to 1.3 | Yes | 0.1 | dbOlympics runs on DuckDB alone; PR merged |
-| 1.3 | e6data dbOlympics runner script | No | 1.1, 1.2 | Merged |
+| 1.2 | dbOlympics benchmark (`f503ad5`) on `e6-staging`, including the e6data runner script. dbOlympics' rendering depends on the e6data engine (`DBOlympicsE6` dialect), so it stays stacked on 1.1 | Yes | 1.1 | PR merged |
+| 1.3 | ~~e6data dbOlympics runner script~~ folded into 1.2; strip `scripts/run_e6data_dbolympics.py` and `tests/test_dbolympics_runner.py` when upstreaming | n/a | n/a | n/a |
 
 ## Phase 2: Core seams (L2, upstreamable)
 
@@ -116,3 +116,4 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
   `3f32876`: ruff clean; 814 passed, 29 skipped, 2 failed locally. Both failures are in
   `tests/test_tpc_native_format.py` and only occur on macOS arm64 (no bundled tpcgen-cli binary);
   they pass on Linux CI.
+- 2026-12-01: 0.3 merged (#1), 1.1 merged (#2), 1.2 in review.
