@@ -15,6 +15,8 @@ RESERVED_CLIENT_OPTIONS = (
     "autogenerate_session_id",
     "database",
     "dsn",
+    "generic_args",
+    "headers",
     "host",
     "interface",
     "password",
@@ -58,7 +60,11 @@ CONFIG = ConfigSchema(
         ConfigField("engine_version", "string", description="Server version; read with SELECT version() if omitted."),
         ConfigField("cost_per_hour", "number", minimum=0, description="Total hourly cost."),
         ConfigField(
-            "cancel_timeout_s", "number", default=10.0, minimum=1, description="Bound on each KILL QUERY ... SYNC call."
+            "cancel_timeout_s",
+            "number",
+            default=10.0,
+            minimum=0.1,
+            description="Bound in seconds on each KILL QUERY call; values above 14 are capped.",
         ),
     ),
     auth=(

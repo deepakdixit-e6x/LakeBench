@@ -50,6 +50,10 @@ def test_valid_configs():
 def test_invalid_configs_never_echo_secrets():
     assert ("host", "is required") in _issues({"auth": PASSWORD_CONFIG["auth"]})
     assert _issues(dict(PASSWORD_CONFIG, client_options={"password": SECRET}))
+    # generic_args/headers could override the adapter's session and retry options.
+    assert _issues(dict(PASSWORD_CONFIG, client_options={"generic_args": {"query_retries": 2}}))
+    assert _issues(dict(PASSWORD_CONFIG, client_options={"headers": {"X": "1"}}))
+    assert _issues(dict(PASSWORD_CONFIG, cancel_timeout_s=0))
     assert _issues(dict(PASSWORD_CONFIG, port="8443"))
     assert _issues(dict(TOKEN_CONFIG, auth={"method": "access_token", "access_token": SECRET, "username": "x"}))
 
