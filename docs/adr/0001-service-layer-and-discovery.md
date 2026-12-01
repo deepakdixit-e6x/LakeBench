@@ -1,4 +1,4 @@
-# ADR-0001: Service layer package, discovery and engine configuration
+# ADR-0001: Engine/benchmark descriptors and factory API (`lakebench_api`)
 
 - Status: Proposed (review gate for task 3.1)
 - Date: 2026-12-01
@@ -14,16 +14,28 @@ constructors, class-level capability flags (`SUPPORTS_LOAD`, `TABLE_FORMAT`, ...
 `REQUIRED_MODULES` / `INSTALL_EXTRA` for lazy dependency checks. It has no registry, no
 configuration schema and no notion of qualification evidence.
 
+## Direction of calls
+
+The benchmarking service imports and calls LakeBench; nothing flows the other way. LakeBench
+does not discover, call, import or register with the service, and has no network endpoint,
+callback URL or service client. "Discovery" here only means the service asking LakeBench, in
+process, which engines and benchmarks this installed build supports (`describe_engines()`,
+`describe_benchmarks()`), so the service needs no hard-coded engine list (spec LB-META-01/07).
+
+```
+benchmarking service  --import/call-->  lakebench_api  --import-->  lakebench (core)
+```
+
 ## Decision
 
 ### 1. Package
 
-A new top-level package `lakebench_service` in the same repository and wheel
-(`src/lakebench_service/`), requiring Python >= 3.10. It imports `lakebench`; `lakebench` never
+A new top-level package `lakebench_api` in the same repository and wheel
+(`src/lakebench_api/`), requiring Python >= 3.10. It imports `lakebench`; `lakebench` never
 imports it. Upstream cherry-picks never include this package.
 
 ```
-src/lakebench_service/
+src/lakebench_api/
   __init__.py          # public facade (below)
   descriptors.py       # frozen dataclasses + to_json()
   config_schema.py     # field model -> JSON Schema; validation
@@ -77,7 +89,7 @@ class EngineSpec:
     build: Callable[[Mapping[str, Any]], BaseEngine]   # maps validated config -> constructor
 ```
 
-The registry is a module-level dict populated by importing `lakebench_service.engines.*`
+The registry is a module-level dict populated by importing `lakebench_api.engines.*`
 modules, which contain only metadata and a `build` function that imports the engine class inside
 the call. Adding an engine = adding one module and listing it; no engine-name branches elsewhere
 (LB-EXT-01). Third-party adapters can call `register_engine` (T-11 uses a fixture adapter).
