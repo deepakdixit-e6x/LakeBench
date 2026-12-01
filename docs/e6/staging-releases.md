@@ -16,14 +16,22 @@ deployable package used by the benchmarking service.
 
 ## Releasing
 
-1. Bump `<N>` in `pyproject.toml` in a PR into `e6-staging`.
-2. After merge, tag the merge commit `v<version>` with `+` replaced by `-` (git tags may not
-   contain `+`), e.g. `v2.2.0-e6.1`.
-3. Build with `uv build` (Linux x86_64 wheels also need the native tpcgen binary; see
-   `.github/workflows/native-wheels.yml`) and attach the wheel and sdist to a GitHub Release for
-   that tag.
+1. Bump `<N>` in `pyproject.toml` (and the root package line in `uv.lock`) in a PR into
+   `e6-staging`. The first release uses the current `2.2.0+e6.1`.
+2. After merge, tag that `e6-staging` commit `v<version>` with `+` replaced by `-` (git tags may
+   not contain `+`), e.g. `git tag v2.2.0-e6.1 && git push origin v2.2.0-e6.1`.
+3. `.github/workflows/e6-release.yml` then:
+   - checks the tag matches the pyproject version and the commit is on `e6-staging`;
+   - checks `uv.lock` matches `pyproject.toml` (`--locked`) and runs the unit tests on Python
+     3.8, 3.11 and 3.13;
+   - builds the sdist, a manylinux x86_64 wheel (bundled tpcgen) and a `py3-none-any` wheel;
+   - builds and pushes one runner image per engine extra to
+     `ghcr.io/<owner>/lakebench-runner:<tag without v>-<extra>`, e.g. `2.2.0-e6.1-duckdb`
+     (see `docs/e6/runner.md`);
+   - publishes a GitHub Release with the wheels, sdist, `SHA256SUMS` and a table of image digests.
 4. Consumers pin the release tag/commit plus the runner image digest (LB-EXT-05); they must not
-   assume PyPI `lakebench` contains e6 changes.
+   assume PyPI `lakebench` contains e6 changes. Re-running the workflow for an existing tag
+   (`workflow_dispatch`) rebuilds images; pin digests, not tags.
 
 ## Lockfile policy
 

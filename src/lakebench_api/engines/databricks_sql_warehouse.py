@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from ..catalogs import CatalogEvidence, engine_native_support
 from ..config_schema import AuthAlternative, ConfigField, ConfigSchema
 from ..descriptors import EngineCapabilities
 from ..registry import EngineSpec
@@ -52,6 +53,26 @@ def build(engine_class: type, config: Mapping[str, Any]):
     )
 
 
+#: Workspace tables addressed as `catalog.schema.table` through the SQL session. Whether the
+#: workspace catalog is managed Unity Catalog or hive_metastore is not inspected; no adapter
+#: calls the Unity Catalog API (see provider `databricks_unity_catalog`).
+CATALOGS = (
+    engine_native_support(
+        CONFIG,
+        state="rendered",
+        evidence=CatalogEvidence(
+            date="2026-12-02",
+            environment="Databricks SQL warehouse adapter unit tests with a fake connector",
+            notes="Unit tests with a fake connector only; no Databricks account or cluster was available. Establishes the adapter contract, not catalog access.",
+            references=("tests/test_native_sessions.py", "docs/engines/databricks-sql-warehouse/README.md"),
+        ),
+        table_formats=("delta",),
+        write="persistent",
+        operation_notes={"write": "Load modes create Delta tables in the configured workspace schema."},
+    ),
+)
+
+
 SPEC = EngineSpec(
     engine_id="databricks_sql_warehouse",
     spec_version=1,
@@ -73,4 +94,5 @@ SPEC = EngineSpec(
         cancellation="native",
     ),
     build=build,
+    catalogs=CATALOGS,
 )

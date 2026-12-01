@@ -153,8 +153,17 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
   `lakebench_api.describe_dataset_checks()` (No). Decisions in ADR-0003, usage in
   `docs/datasets.md`. Engine inspection tested against DuckDB only.
 - Still open: 2.5 (largely covered by `SUPPORTS_LOAD` and query-only engines), 6.1, 6.3, 6.4, 7.x.
+- 2026-12-02: 7.1 and 6.4 in review on `feature/qualification-catalogs`:
+  `describe_compatibility(extra_evidence)` over a bundled `lakebench.qualification/1` matrix (113
+  cells: 20 locally tested, 42 rendered, 51 unimplemented, none live-qualified) with external
+  evidence attach; `describe_catalogs()` and per-engine catalog support (engine-native read,
+  DuckDB/DataFusion session path registration, DuckDB/DBSQL writes; UC OSS, managed UC, Iceberg
+  REST, Hive Metastore and Glue known but unimplemented). See `docs/qualification.md`.
+- Still open: 2.5 (largely covered by `SUPPORTS_LOAD` and query-only engines), 6.1, 6.3, 7.2-7.4.
   Nothing is live-qualified; e6data, DBSQL, Snowflake and Galaxy need real endpoints (deferred
   by the user).
 - 2026-12-02: 7.3 runner in review: `python -m lakebench_api.runner` job files (`lakebench.job/1`),
   JSONL events, exit codes, SIGTERM cancellation, `$env` secret references scrubbed from outputs;
   `docker/runner/Dockerfile` per engine extra. T-10 parity tested; `docker stop` verified.
+- 2026-12-02: 7.4 release workflow in review (`.github/workflows/e6-release.yml`): tag-driven
+  build of wheels/sdist, per-extra runner images on GHCR with digests in the GitHub Release.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from ..catalogs import CatalogEvidence, EngineCatalogSupport, catalog_operations
 from ..config_schema import ConfigField, ConfigSchema
 from ..descriptors import EngineCapabilities
 from ..registry import EngineSpec
@@ -40,6 +41,35 @@ def build(engine_class: type, config: Mapping[str, Any]):
     )
 
 
+#: Delta tables by path: registered as session views for queries, written with delta-rs on load.
+CATALOGS = (
+    EngineCatalogSupport(
+        provider_id="storage_path",
+        protocol="filesystem",
+        auth_families=("none", "storage_options"),
+        table_formats=("delta",),
+        operations=catalog_operations(
+            read=True,
+            register="session",
+            write="persistent",
+            notes={
+                "inspect": "Engine-visible table inspection is not implemented yet (task 6.3).",
+                "register": "register_table() exposes <root>/<table> to the DuckDB connection.",
+                "write": "Load modes write Delta tables under schema_or_working_directory_uri.",
+            },
+        ),
+        state="locally_tested",
+        evidence=CatalogEvidence(
+            date="2026-09-15",
+            environment="DuckDB, local filesystem (upstream integration suite, LakeBench 2.0.0)",
+            notes="load_and_query at SF0.1 wrote and registered local Delta tables. ADLS Gen2/OneLake paths "
+            "are supported by the adapter but were not tested in this fork.",
+            references=("tests/integration/test_duckdb.py", "reports/coverage/duckdb.md"),
+        ),
+    ),
+)
+
+
 SPEC = EngineSpec(
     engine_id="duckdb",
     spec_version=1,
@@ -61,4 +91,5 @@ SPEC = EngineSpec(
         cancellation="native",
     ),
     build=build,
+    catalogs=CATALOGS,
 )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from ..catalogs import CatalogEvidence, EngineCatalogSupport, catalog_operations
 from ..config_schema import ConfigField, ConfigSchema
 from ..descriptors import EngineCapabilities
 from ..registry import EngineSpec
@@ -74,6 +75,35 @@ def build(engine_class: type, config: Mapping[str, Any]):
     )
 
 
+#: Existing Delta or Parquet tables by path, registered in the session's SessionContext.
+CATALOGS = (
+    EngineCatalogSupport(
+        provider_id="storage_path",
+        protocol="filesystem",
+        auth_families=("none", "storage_options"),
+        table_formats=("delta", "parquet"),
+        operations=catalog_operations(
+            read=True,
+            register="session",
+            notes={
+                "inspect": "Not implemented (task 6.3). Session provenance records each registered table's "
+                "provider and Delta version.",
+                "register": "Delta through the deltalake FFI provider or an Arrow dataset; Parquet as a native "
+                "listing table (local paths only).",
+                "write": "Query-only adapter: no load.",
+            },
+        ),
+        state="locally_tested",
+        evidence=CatalogEvidence(
+            date="2026-12-02",
+            environment="datafusion 54.0.0, deltalake 1.6.2, local filesystem",
+            notes="All three providers registered local tables in tests. Remote object storage untested.",
+            references=("tests/test_datafusion_engine.py", "docs/engines/datafusion/README.md"),
+        ),
+    ),
+)
+
+
 SPEC = EngineSpec(
     engine_id="datafusion",
     spec_version=1,
@@ -95,4 +125,5 @@ SPEC = EngineSpec(
         cancellation="cooperative",
     ),
     build=build,
+    catalogs=CATALOGS,
 )

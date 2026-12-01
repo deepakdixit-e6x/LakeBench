@@ -21,7 +21,7 @@ COPY pyproject.toml uv.lock README.md LICENSE THIRD-PARTY-NOTICES.md hatch_build
 COPY src ./src
 COPY native ./native
 # Install exactly the locked versions of the requested extras plus the API layer.
-RUN uv export --frozen --no-dev --no-emit-project --extra api --extra "${EXTRAS}" -o /tmp/requirements.txt \
+RUN uv export --locked --no-dev --no-emit-project --extra api --extra "${EXTRAS}" -o /tmp/requirements.txt \
  && uv venv /opt/venv \
  && VIRTUAL_ENV=/opt/venv uv pip install --no-cache -r /tmp/requirements.txt \
  && VIRTUAL_ENV=/opt/venv uv pip install --no-cache --no-deps .

@@ -11,7 +11,10 @@ from __future__ import annotations
 import dataclasses
 import json
 from dataclasses import dataclass, field
-from typing import Any, Literal, Mapping
+from typing import TYPE_CHECKING, Any, Literal, Mapping
+
+if TYPE_CHECKING:
+    from .catalogs import EngineCatalogSupport
 
 #: Version of the descriptor layout. Bump on incompatible changes only; adding an
 #: optional field is compatible because readers ignore unknown keys.
@@ -49,7 +52,8 @@ class _Serializable:
         return _jsonable(self)
 
     def to_json(self) -> str:
-        return to_json(self)
+        # Through to_dict(), so subclasses that add derived keys serialize them too.
+        return to_json(self.to_dict())
 
 
 @dataclass(frozen=True)
@@ -116,14 +120,20 @@ class EngineDescriptor(_Serializable):
     capabilities: EngineCapabilities
     dependencies: DependencyStatus
     lakebench_version: str
+    #: Catalog providers the adapter can use, with operations and evidence (task 6.4).
+    #: Added compatibly in descriptor version 1: absent in older descriptors.
+    catalogs: tuple[EngineCatalogSupport, ...] = ()
     descriptor_version: int = DESCRIPTOR_VERSION
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> EngineDescriptor:
+        from .catalogs import EngineCatalogSupport
+
         _check_version(data)
         values = _known(cls, data)
         values["capabilities"] = EngineCapabilities.from_dict(values["capabilities"])
         values["dependencies"] = DependencyStatus.from_dict(values["dependencies"])
+        values["catalogs"] = tuple(EngineCatalogSupport.from_dict(item) for item in values.get("catalogs", ()))
         return cls(**values)
 
 

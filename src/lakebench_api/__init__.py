@@ -1,7 +1,8 @@
 """Service-facing discovery and factory API for LakeBench (ADR-0001).
 
-`describe_engines()` and `describe_benchmarks()` never import optional engine SDKs,
-open connections or read environment variables or credentials. `create_engine()`
+`describe_engines()`, `describe_benchmarks()`, `describe_catalogs()` and
+`describe_compatibility()` never import optional engine SDKs, open connections or read
+environment variables or credentials. `create_engine()`
 validates configuration first, then constructs the engine, which imports its SDK.
 """
 
@@ -10,8 +11,16 @@ import sys
 if sys.version_info < (3, 10):  # pragma: no cover - exercised only on old interpreters
     raise ImportError("lakebench_api requires Python 3.10 or newer.")
 
-from typing import Any, Mapping  # noqa: E402
+from typing import Any, Iterable, Mapping  # noqa: E402
 
+from .catalogs import (  # noqa: E402
+    CatalogDescriptor,
+    CatalogEngineBinding,
+    CatalogEvidence,
+    CatalogOperation,
+    EngineCatalogSupport,
+    describe_catalog_providers,
+)
 from .config_schema import AuthAlternative, ConfigError, ConfigField, ConfigIssue, ConfigSchema  # noqa: E402
 from .datasets import describe_dataset_checks  # noqa: E402
 from .descriptors import (  # noqa: E402
@@ -22,6 +31,16 @@ from .descriptors import (  # noqa: E402
     EngineDescriptor,
     ScaleRange,
 )
+from .qualification import (  # noqa: E402
+    EVIDENCE_STATES,
+    QUALIFICATION_FORMAT,
+    CompatibilityCell,
+    Evidence,
+    EvidenceCheck,
+    bundled_cells,
+    external_cells,
+    merge,
+)
 from .registry import (  # noqa: E402
     BenchmarkSpec,
     EngineSpec,
@@ -31,6 +50,8 @@ from .registry import (  # noqa: E402
     engine_specs,
     get_benchmark_spec,
     get_engine_spec,
+    is_builtin_benchmark_spec,
+    is_builtin_engine_spec,
     load_object,
     register_benchmark,
     register_engine,
@@ -40,21 +61,33 @@ from .registry import (  # noqa: E402
 
 __all__ = [
     "DESCRIPTOR_VERSION",
+    "EVIDENCE_STATES",
+    "QUALIFICATION_FORMAT",
     "AuthAlternative",
     "BenchmarkDescriptor",
     "BenchmarkSpec",
+    "CatalogDescriptor",
+    "CatalogEngineBinding",
+    "CatalogEvidence",
+    "CatalogOperation",
+    "CompatibilityCell",
     "ConfigError",
     "ConfigField",
     "ConfigIssue",
     "ConfigSchema",
     "DependencyStatus",
     "EngineCapabilities",
+    "EngineCatalogSupport",
     "EngineDescriptor",
     "EngineSpec",
+    "Evidence",
+    "EvidenceCheck",
     "ScaleRange",
     "create_benchmark",
     "create_engine",
     "describe_benchmarks",
+    "describe_catalogs",
+    "describe_compatibility",
     "describe_dataset_checks",
     "describe_engines",
     "register_benchmark",
@@ -79,6 +112,86 @@ def describe_engines(*, include_unavailable: bool = True) -> list[EngineDescript
 def describe_benchmarks() -> list[BenchmarkDescriptor]:
     """Describes every registered benchmark, sorted by ID."""
     return [spec.describe(load_object(spec.benchmark_class_path)) for spec in benchmark_specs()]
+
+
+def describe_catalogs() -> list[CatalogDescriptor]:
+    """Describes every known catalog provider and each registered engine's support for it, sorted by ID.
+
+    A provider with no engine bindings (e.g. Unity Catalog OSS, Iceberg REST) is known but
+    implemented by no adapter.
+    """
+    return describe_catalog_providers({spec.engine_id: tuple(spec.catalogs) for spec in engine_specs()})
+
+
+def describe_compatibility(extra_evidence: Mapping[str, Any] | Iterable[Any] | None = None) -> list[CompatibilityCell]:
+    """Qualification cells (benchmark x engine x workload mode x storage profile), sorted by key.
+
+    Bundled evidence is merged with ``extra_evidence``: a ``lakebench.qualification/1``
+    document mapping, or an iterable of `CompatibilityCell` objects or cell mappings. An
+    external cell replaces the bundled cell with the same key and is labelled ``external``;
+    cells for other keys are added. External cells must name a registered engine and
+    benchmark and one of the benchmark's workload modes; a cell above ``unimplemented`` must
+    not claim a mode or benchmark the adapter rejects, and its check totals must match the
+    benchmark's query (or, for ``load``, table) count.
+
+    Bundled evidence describes the built-in specs only: it is returned for an ID only while
+    the built-in spec is registered, not after `register_engine(..., replace=True)` (or
+    `register_benchmark`) put another adapter under that ID.
+    """
+    external = external_cells(extra_evidence)
+    engines = {spec.engine_id: spec for spec in engine_specs()}
+    benchmarks = {spec.benchmark_id: spec for spec in benchmark_specs()}
+    benchmark_classes: dict[str, Any] = {}
+    for cell in external:
+        if cell.engine_id not in engines:
+            raise ValueError(f"External evidence names unknown engine {cell.engine_id!r}.")
+        if cell.benchmark_id not in benchmarks:
+            raise ValueError(f"External evidence names unknown benchmark {cell.benchmark_id!r}.")
+        if cell.benchmark_id not in benchmark_classes:
+            benchmark_classes[cell.benchmark_id] = load_object(benchmarks[cell.benchmark_id].benchmark_class_path)
+        _check_external_cell(cell, engines[cell.engine_id], benchmark_classes[cell.benchmark_id])
+    bundled = [
+        cell
+        for cell in bundled_cells()
+        if cell.engine_id in engines
+        and cell.benchmark_id in benchmarks
+        and is_builtin_engine_spec(engines[cell.engine_id])
+        and is_builtin_benchmark_spec(benchmarks[cell.benchmark_id])
+    ]
+    return merge(bundled, external)
+
+
+def _check_external_cell(cell: CompatibilityCell, spec: EngineSpec, benchmark_class: type) -> None:
+    label = "/".join(cell.key)
+    modes = tuple(benchmark_class.MODE_REGISTRY)
+    if cell.workload_mode not in modes:
+        raise ValueError(
+            f"External evidence {label} names workload mode {cell.workload_mode!r}, which benchmark "
+            f"{cell.benchmark_id!r} does not have; expected one of {modes}."
+        )
+    if cell.state == "unimplemented":
+        return
+    if cell.workload_mode in ("load", "load_and_query") and not spec.capabilities.supports_load:
+        raise ValueError(f"External evidence {label}: engine {cell.engine_id!r} does not support load modes.")
+    try:
+        engine_class = load_object(spec.engine_class_path)
+    except ImportError:
+        # A third-party adapter module that imports its SDK at top level: cannot check here.
+        engine_class = None
+    registry = getattr(benchmark_class, "BENCHMARK_IMPL_REGISTRY", None)
+    if engine_class is not None and registry is not None and engine_class not in registry:
+        raise ValueError(
+            f"External evidence {label}: engine {cell.engine_id!r} is not registered for benchmark "
+            f"{cell.benchmark_id!r}."
+        )
+    for check in cell.evidence.checks if cell.evidence else ():
+        expected = len(benchmark_class.TABLE_REGISTRY if check.kind == "load" else benchmark_class.QUERY_REGISTRY)
+        if check.total != expected:
+            unit = "tables" if check.kind == "load" else "queries"
+            raise ValueError(
+                f"External evidence {label}: {check.kind} check total {check.total} does not match the "
+                f"benchmark's {expected} {unit}."
+            )
 
 
 def validate_engine_config(engine_id: str, config: Mapping[str, Any]) -> None:
