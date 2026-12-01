@@ -229,9 +229,21 @@ def test_dbsql_deadline_cancels_running_statement():
     assert (attempt.status, attempt.cancel_outcome, attempt.native_id) == ("timed_out", "requested", "01f0-dbsql")
 
 
-def test_dbsql_session_settings_restore_previous_values():
-    import pandas as pd
+class _OneRowFrame:
+    """Minimal stand-in for the pandas frame returned by `execute_sql_query(return_data=True)`."""
 
+    def __init__(self, row):
+        self._row = row
+
+    @property
+    def iloc(self):
+        return self
+
+    def __getitem__(self, index):
+        return self._row[index[1]]
+
+
+def test_dbsql_session_settings_restore_previous_values():
     engine = _dbsql_engine([])
     engine.result_caching_enabled = False
     previous = {"use_cached_result": "false", "ansi_mode": None}
@@ -240,7 +252,7 @@ def test_dbsql_session_settings_restore_previous_values():
         name = statement.split()[1]
         if previous[name] is None:
             raise RuntimeError("not set")
-        return pd.DataFrame([[name, previous[name]]], columns=["key", "value"])
+        return _OneRowFrame([name, previous[name]])
 
     engine.execute_sql_query = read
     session = engine.open_session({"use_cached_result": "true", "ansi_mode": "true"})
