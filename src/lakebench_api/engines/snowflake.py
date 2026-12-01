@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from ..config_schema import AuthAlternative, ConfigField, ConfigSchema
+from ..config_schema import AuthAlternative, ConfigField, ConfigIssue, ConfigSchema
 from ..descriptors import EngineCapabilities
 from ..registry import EngineSpec
 
@@ -13,7 +13,9 @@ RESERVED_CONNECTION_OPTIONS = (
     "account",
     "arrow_number_to_decimal",
     "authenticator",
+    "converter_class",
     "database",
+    "numpy",
     "password",
     "private_key",
     "private_key_file",
@@ -27,8 +29,18 @@ RESERVED_CONNECTION_OPTIONS = (
     "warehouse",
 )
 
-#: Session parameters with their own fields (`enable_result_cache`, `query_tag`).
-RESERVED_SESSION_PARAMETERS = ("USE_CACHED_RESULT", "use_cached_result", "QUERY_TAG", "query_tag")
+#: Session parameters with their own fields (`enable_result_cache`, `query_tag`); matched
+#: case-insensitively, as Snowflake parameter names are.
+RESERVED_SESSION_PARAMETERS = ("QUERY_TAG", "USE_CACHED_RESULT")
+#: Snowflake rejects a longer QUERY_TAG; per-query tags are truncated to it.
+QUERY_TAG_MAX_LENGTH = 2000
+
+
+def _poll_bounds_ordered(config: Mapping[str, Any]) -> list:
+    if config["status_poll_min_s"] > config["status_poll_max_s"]:
+        return [ConfigIssue("status_poll_min_s", "must be <= status_poll_max_s")]
+    return []
+
 
 CONFIG = ConfigSchema(
     schema_version=1,
@@ -46,12 +58,17 @@ CONFIG = ConfigSchema(
         ConfigField("schema", "string", required=True, min_length=1, description="Schema holding the tables."),
         ConfigField("role", "string", min_length=1, description="Session role; the user's default when omitted."),
         ConfigField(
-            "query_tag", "string", description="Session QUERY_TAG; runner queries are tagged '<tag>:<query id>'."
+            "query_tag",
+            "string",
+            max_length=QUERY_TAG_MAX_LENGTH,
+            description="Session QUERY_TAG; runner queries are tagged '<tag>:<query id>'.",
         ),
         ConfigField(
             "session_parameters",
             "object",
             forbidden_keys=RESERVED_SESSION_PARAMETERS,
+            forbidden_keys_ignore_case=True,
+            value_types=("string", "number", "boolean"),
             description='Snowflake session parameters, e.g. {"STATEMENT_TIMEOUT_IN_SECONDS": 3600}.',
         ),
         ConfigField(
@@ -87,6 +104,7 @@ CONFIG = ConfigSchema(
             "number",
             default=0.02,
             minimum=0,
+            exclusive_maximum=1,
             description="Sleep between status requests as a fraction of the elapsed query time.",
         ),
         ConfigField(
@@ -110,20 +128,10 @@ CONFIG = ConfigSchema(
             (ConfigField("password", "string", required=True, min_length=1, secret=True, description="Password."),),
         ),
         AuthAlternative(
-            "key_pair",
+            "key_pair_file",
             (
                 ConfigField(
-                    "private_key_file",
-                    "string",
-                    min_length=1,
-                    description="Path to a PEM private key. Give this or private_key.",
-                ),
-                ConfigField(
-                    "private_key",
-                    "string",
-                    min_length=1,
-                    secret=True,
-                    description="PEM private key content. Give this or private_key_file.",
+                    "private_key_file", "string", required=True, min_length=1, description="Path to a PEM private key."
                 ),
                 ConfigField(
                     "private_key_passphrase",
@@ -133,7 +141,28 @@ CONFIG = ConfigSchema(
                     description="Passphrase of an encrypted private key.",
                 ),
             ),
-            description="Key-pair (JWT) authentication.",
+            description="Key-pair (JWT) authentication with a private key file.",
+        ),
+        AuthAlternative(
+            "key_pair",
+            (
+                ConfigField(
+                    "private_key",
+                    "string",
+                    required=True,
+                    min_length=1,
+                    secret=True,
+                    description="PEM private key content.",
+                ),
+                ConfigField(
+                    "private_key_passphrase",
+                    "string",
+                    min_length=1,
+                    secret=True,
+                    description="Passphrase of an encrypted private key.",
+                ),
+            ),
+            description="Key-pair (JWT) authentication with the PEM key content.",
         ),
         AuthAlternative(
             "oauth",
@@ -162,6 +191,7 @@ CONFIG = ConfigSchema(
             ),
         ),
     ),
+    cross_field_checks=(_poll_bounds_ordered,),
 )
 
 
@@ -173,11 +203,14 @@ def _credentials(auth: Mapping[str, Any]) -> dict:
         return {"oauth_token": auth["token"]}
     if method == "pat":
         return {"programmatic_access_token": auth["token"]}
-    return {
-        "private_key_file": auth.get("private_key_file"),
-        "private_key": auth.get("private_key"),
-        "private_key_passphrase": auth.get("private_key_passphrase"),
-    }
+    key = (
+        {"private_key_file": auth["private_key_file"]}
+        if method == "key_pair_file"
+        else {"private_key": auth["private_key"]}
+    )
+    if auth.get("private_key_passphrase"):
+        key["private_key_passphrase"] = auth["private_key_passphrase"]
+    return key
 
 
 def build(engine_class: type, config: Mapping[str, Any]):
