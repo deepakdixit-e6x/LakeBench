@@ -31,6 +31,19 @@ class QuerySpec:
     rendered_sql_hash: str
     source_dialect: Optional[str] = None
     reference: Optional[ReferenceSpec] = None
+    #: Set when the query could not be rendered for the target engine. The runner records
+    #: an explicit failed attempt instead of dropping the query (LB-SQL-04).
+    render_error: Optional[str] = None
+
+    @classmethod
+    def unrenderable(cls, query_id: str, source_sql: str, error: BaseException) -> "QuerySpec":
+        return cls(
+            query_id=query_id,
+            sql="",
+            source_sql_hash=sha256_text(source_sql),
+            rendered_sql_hash="",
+            render_error=f"{type(error).__name__}: {error}",
+        )
 
     @classmethod
     def from_sql(

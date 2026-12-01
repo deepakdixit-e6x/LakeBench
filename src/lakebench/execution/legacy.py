@@ -38,8 +38,9 @@ def to_timer_results(records: Iterable[AttemptRecord], phase: str = "Query") -> 
             "attempt": str(record.attempt),
             "cancel_outcome": record.cancel_outcome,
             "validation_status": record.validation.status,
-            "client_duration_ns": str(record.client_duration_ns),
         }
+        if record.client_duration_ns is not None:
+            telemetry["client_duration_ns"] = str(record.client_duration_ns)
         if record.native_id:
             telemetry["query_id"] = record.native_id
         if record.row_count is not None:
