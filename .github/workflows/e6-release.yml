@@ -1,0 +1,160 @@
+name: e6 release
+
+# Reproducible e6-staging release (task 7.4, LB-EXT-05).
+# Push a tag `v<upstream>-e6.<N>` (e.g. v2.2.0-e6.1) on a commit of e6-staging whose
+# pyproject version is `<upstream>+e6.<N>`. The workflow verifies the version, runs the tests,
+# builds the wheels and sdist, builds and pushes one runner image per engine extra, and
+# publishes a GitHub Release whose notes list every image digest. The service pins the
+# release tag/commit plus an image digest; it never assumes PyPI `lakebench` has e6 changes.
+
+on:
+  push:
+    tags: ["v*-e6.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v2.2.0-e6.1"
+        required: true
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/lakebench-runner
+  ENGINE_EXTRAS: "duckdb datafusion e6data databricks_sql_warehouse snowflake trino clickhouse"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - id: v
+        name: Tag matches pyproject version and is on e6-staging
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          version=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
+          expected="v${version/+/-}"
+          if [ "$tag" != "$expected" ]; then
+            echo "::error::Tag $tag does not match pyproject version $version (expected $expected)"; exit 1
+          fi
+          git fetch -q origin e6-staging
+          if ! git merge-base --is-ancestor HEAD origin/e6-staging; then
+            echo "::error::$tag is not on e6-staging"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.8", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: uv sync --frozen --group dev
+      - run: uv run pytest tests/ --ignore=tests/integration -q
+
+  build:
+    needs: [verify, test]
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest   # sdist + manylinux wheel with the vendored tpcgen binary
+          - os: macos-latest    # pure py3-none-any wheel (no bundled binary)
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Build
+        run: |
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then uv build; else uv build --wheel; fi
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.os }}
+          path: dist/*
+
+  images:
+    needs: [verify, test]
+    runs-on: ubuntu-latest
+    outputs:
+      digests: ${{ steps.push.outputs.digests }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - id: push
+        name: Build and push one runner image per engine extra
+        run: |
+          tag="${{ needs.verify.outputs.tag }}"
+          : > digests.md
+          for extra in $ENGINE_EXTRAS; do
+            ref="$IMAGE:${tag#v}-$extra"
+            docker build -f docker/runner/Dockerfile --build-arg EXTRAS="$extra" \
+              --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
+              --label org.opencontainers.image.version="${tag#v}" -t "$ref" .
+            docker push -q "$ref"
+            digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")
+            echo "| \`$extra\` | \`$digest\` |" >> digests.md
+          done
+          {
+            echo "digests<<EOF"
+            cat digests.md
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: [verify, build, images]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and notes
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS)
+          {
+            echo "LakeBench e6 build \`${{ needs.verify.outputs.version }}\` from commit \`$(git rev-parse HEAD)\`."
+            echo
+            echo "Pin this release tag (or commit) plus an image digest; PyPI \`lakebench\` does not contain e6 changes."
+            echo
+            echo "## Runner images"
+            echo
+            echo "| Engine extra | Image digest |"
+            echo "|---|---|"
+            echo "${{ needs.images.outputs.digests }}"
+            echo
+            echo "## Artifacts"
+            echo
+            echo "Wheels (manylinux x86_64 with bundled tpcgen; py3-none-any without), sdist, SHA256SUMS."
+            echo
+            echo "Qualification status: see docs/qualification.md at this commit. Nothing is live-qualified unless stated there."
+          } > notes.md
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ needs.verify.outputs.tag }}" dist/* \
+            --title "LakeBench ${{ needs.verify.outputs.version }}" --notes-file notes.md --verify-tag \
+            || gh release upload "${{ needs.verify.outputs.tag }}" dist/* --clobber

@@ -151,3 +151,5 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-02: 7.3 runner in review: `python -m lakebench_api.runner` job files (`lakebench.job/1`),
   JSONL events, exit codes, SIGTERM cancellation, `$env` secret references scrubbed from outputs;
   `docker/runner/Dockerfile` per engine extra. T-10 parity tested; `docker stop` verified.
+- 2026-12-02: 7.4 release workflow in review (`.github/workflows/e6-release.yml`): tag-driven
+  build of wheels/sdist, per-extra runner images on GHCR with digests in the GitHub Release.
