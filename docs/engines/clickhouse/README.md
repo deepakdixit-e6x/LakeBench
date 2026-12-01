@@ -46,8 +46,8 @@ with ClickHouse(
 - **Authentication**: `username` + `password` (use `password=""` for a user without
   one), or `access_token` (a ClickHouse Cloud JWT). They are mutually exclusive.
   `client_options` passes other `clickhouse_connect.get_client` options (TLS
-  verification, CA certificate, timeouts); connection fields and session/retry options
-  are rejected there.
+  verification, CA certificate, timeouts); connection fields, session/retry options and the pass-through
+  `generic_args`/`headers` are rejected there.
 
 ## Execution contract
 
@@ -57,7 +57,7 @@ with ClickHouse(
 |---|---|
 | Native query ID | Generated client-side (uuid4) and sent as `query_id` with each request, so it is known at submit (`native_query_handle="on_submit"`) without polling. |
 | Streaming | `client.query_arrow_stream` (ArrowStream format); one Arrow record batch per ClickHouse block. The request runs on a helper thread (`ThreadedExecuteHandle`) because the call blocks until the first block arrives. |
-| Cancellation | `KILL QUERY WHERE query_id = '<id>' SYNC` from a separate client, bounded by `cancel_timeout_s` (default 10 s). `confirmed` only when ClickHouse reports `kill_status = finished`; `requested` when it is still pending; `already_completed` when the query is gone and its result was fully read; `unknown` when the query is not found (not yet registered, or on another replica) or the KILL call fails. A query whose handle is closed before its result is read is killed too. |
+| Cancellation | `KILL QUERY WHERE query_id = '<id>' SYNC` from a separate client. Its connect and read timeouts are `cancel_timeout_s` (default 10 s, must be > 0, capped at 14 s so a KILL stays within the runner's 30 s cancellation-watcher join). `confirmed` only when every match reports `kill_status = finished`; `requested` for `waiting`/`pending`; `unknown` for any other status (e.g. `cant_cancel`), when the query is not found (not yet registered, or on another replica; retried for up to 1 s) or the KILL call fails; `already_completed` when the result was fully read or the server already reported an exception for the query (then no KILL is sent). Closing a handle whose result is unread (observer error, client-side decode error, broken connection) first closes the HTTP stream and then sends one `KILL QUERY ... ASYNC`, so close is bounded by a single KILL round trip. |
 | Settings | Per-query settings sent with every request; no server session state is changed, so nothing needs restoring. Effective settings (with `database`) are recorded in `session_info.settings` and every attempt record. Session settings override engine `query_settings`, which override the defaults below. Adapter-managed names (`query_id`, `session_id`, `database`, `param_*`, ...) are rejected. |
 | Errors | A server exception (numeric ClickHouse code) is `engine`, with the symbolic code name (e.g. `SYNTAX_ERROR`). Transport failures (connection refused/reset, broken stream, HTTP errors without a server code) are `connection`, recorded as an `unknown` outcome and never resubmitted. |
 | Retries | The client is created with `query_retries=0` and no server session. clickhouse-connect still replays a read-only request once if the server closes the connection before sending response headers; the replay reuses the same `query_id`, so ClickHouse rejects it while the first execution is still running. |

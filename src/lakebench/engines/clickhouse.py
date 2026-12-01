@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -46,6 +47,10 @@ _RESERVED_CLIENT_OPTIONS = frozenset(
         "autogenerate_session_id",
         "database",
         "dsn",
+        # generic_args/headers can carry any get_client option or HTTP parameter, including
+        # the session and retry options fixed above.
+        "generic_args",
+        "headers",
         "host",
         "interface",
         "password",
@@ -77,6 +82,13 @@ DEFAULT_QUERY_SETTINGS: Mapping[str, str] = {
 _KILL_NOT_FOUND_ATTEMPTS = 10
 _KILL_NOT_FOUND_INTERVAL_S = 0.1
 
+#: KILL QUERY statuses meaning the kill is registered but the query has not stopped yet.
+_KILL_PENDING_STATUSES = frozenset({"waiting", "pending"})
+
+#: Upper bound on `cancel_timeout_s`. A KILL can take up to its connect plus read timeout
+#: (2 x cancel_timeout_s); the cap keeps that below the runner's 30 s cancellation-watcher join.
+MAX_CANCEL_TIMEOUT_S = 14.0
+
 
 def _setting_value(name: str, value: Any) -> str:
     if isinstance(value, bool):
@@ -95,6 +107,16 @@ def _validate_settings(settings: Optional[Mapping[str, Any]]) -> Dict[str, str]:
             raise ExecutionError(f"ClickHouse setting {name!r} is managed by LakeBench.", category="client")
         validated[name] = _setting_value(name, value)
     return validated
+
+
+def _ends_query(error: BaseException) -> bool:
+    """
+    Whether an error proves the query is over on the server: a ClickHouse exception
+    (numeric server code). Transport and client-side decode errors do not; the query may
+    still be running, so it is killed on close.
+    """
+    code = getattr(error, "code", None)
+    return isinstance(code, int) and not isinstance(code, bool)
 
 
 def _is_transport_error(error: BaseException) -> bool:
@@ -183,8 +205,8 @@ class ClickHouseSession:
         query_id = str(uuid.uuid4())
         settings = dict(self._settings, query_id=query_id)
         client = self.engine.client
-        # drained: the whole result was read. ended: the request is over on the server
-        # side (drained, or it failed), so there is nothing left to kill.
+        # drained: the whole result was read. ended: the server reported an exception for
+        # this query, so it is no longer running and there is nothing left to kill.
         state: Dict[str, Any] = {"stream": None, "drained": False, "ended": False}
         lock = threading.Lock()
 
@@ -196,8 +218,8 @@ class ClickHouseSession:
                     return
                 stream = client.query_arrow_stream(sql, settings=settings)
                 stream.__enter__()
-            except BaseException:
-                state["ended"] = True
+            except BaseException as error:
+                state["ended"] = _ends_query(error)
                 raise
             with lock:
                 state["stream"] = stream
@@ -207,26 +229,36 @@ class ClickHouseSession:
             if stream is not None:
                 try:
                     yield from stream
-                except Exception:
-                    state["ended"] = True
+                except Exception as error:
+                    state["ended"] = _ends_query(error)
                     raise
             state["drained"] = True
 
         def close():
-            if not state["drained"] and not state["ended"]:
-                # Closed before the result was fully read (e.g. an observer error): stop the
-                # query on the server instead of relying on the dropped connection.
-                self.engine.kill_query(query_id, retry_if_not_found=False)
+            # Close the HTTP stream first: a server blocked writing to an unread socket may
+            # not act on a KILL until the connection drops.
             with lock:
                 stream, state["stream"] = state["stream"], None
             if stream is not None:
                 stream.__exit__(None, None, None)
+            if not state["drained"] and not state["ended"]:
+                # Not fully read and not known to be over (an observer error, or a decode or
+                # transport error): stop the query on the server. ASYNC and a single attempt
+                # keep close bounded by one KILL round trip.
+                self.engine.kill_query(query_id, retry_if_not_found=False, sync=False)
+
+        def cancel(native_id):
+            if state["ended"]:
+                # The server already reported an exception for this query: it is not running,
+                # so there is nothing to cancel and the recorded error stands.
+                return CancelOutcome.ALREADY_COMPLETED
+            return self.engine.kill_query(query_id, finished=lambda: state["drained"] or state["ended"])
 
         return ThreadedExecuteHandle(
             execute=execute,
             read_native_id=lambda: query_id,
             fetch=fetch,
-            cancel=lambda native_id: self.engine.kill_query(query_id, finished=lambda: state["drained"]),
+            cancel=cancel,
             close=close,
             classify=_classify_clickhouse_error,
             deadline=deadline,
@@ -275,7 +307,9 @@ class ClickHouse(BaseEngine):
     cost_per_hour : float, optional
         Total hourly cost used for estimated query cost.
     cancel_timeout_s : float, optional
-        Bound on each `KILL QUERY ... SYNC` call made to cancel a query.
+        Bound in seconds on the connect and read timeouts of each `KILL QUERY` call made
+        to cancel a query. Must be positive; capped at `MAX_CANCEL_TIMEOUT_S` (14 s) so a
+        KILL stays within the runner's 30 s cancellation-watcher join.
     """
 
     SQLGLOT_DIALECT = "clickhouse"
@@ -319,6 +353,12 @@ class ClickHouse(BaseEngine):
             isinstance(total_cores, bool) or not isinstance(total_cores, int) or total_cores <= 0
         ):
             raise ValueError("total_cores must be a positive integer when supplied.")
+        if (
+            isinstance(cancel_timeout_s, bool)
+            or not isinstance(cancel_timeout_s, (int, float))
+            or not cancel_timeout_s > 0
+        ):
+            raise ValueError("cancel_timeout_s must be a positive number of seconds.")
         if port is not None and (isinstance(port, bool) or not isinstance(port, int) or port <= 0):
             raise ValueError("port must be a positive integer when supplied.")
         options = dict(client_options or {})
@@ -338,7 +378,9 @@ class ClickHouse(BaseEngine):
         self.query_settings: Dict[str, str] = validated_settings
         self.total_cores = total_cores
         self.compute_size = compute_size
-        self.cancel_timeout_s = float(cancel_timeout_s)
+        self.cancel_timeout_s = min(float(cancel_timeout_s), MAX_CANCEL_TIMEOUT_S)
+        if self.cancel_timeout_s < float(cancel_timeout_s):
+            logger.warning("cancel_timeout_s capped at %.0f s", MAX_CANCEL_TIMEOUT_S)
         self._configure_cost_inputs(cost_per_hour=cost_per_hour)
         self._client_kwargs: Dict[str, Any] = dict(
             host=host,
@@ -423,8 +465,18 @@ class ClickHouse(BaseEngine):
         with self._cancel_client_lock:
             if self._cancel_client is None:
                 # A separate client, so a cancel never waits behind the query's connection,
-                # with its own bound on how long a KILL ... SYNC may take.
-                self._cancel_client = self._new_client(send_receive_timeout=max(1, int(self.cancel_timeout_s)))
+                # with its own bound on how long a KILL may take. get_client() truncates
+                # timeouts to int (0 would disable them), so the exact float is set on the
+                # client's public `timeout` afterwards.
+                timeout = self.cancel_timeout_s
+                client = self._new_client(connect_timeout=math.ceil(timeout), send_receive_timeout=math.ceil(timeout))
+                try:
+                    from urllib3 import Timeout  # a clickhouse-connect dependency
+                except ImportError:  # pragma: no cover - only without clickhouse-connect
+                    pass
+                else:
+                    client.timeout = Timeout(connect=timeout, read=timeout)
+                self._cancel_client = client
             return self._cancel_client
 
     def kill_query(
@@ -432,15 +484,20 @@ class ClickHouse(BaseEngine):
         query_id: str,
         finished: Optional[Callable[[], bool]] = None,
         retry_if_not_found: bool = True,
+        sync: bool = True,
     ) -> CancelOutcome:
         """
-        Sends `KILL QUERY WHERE query_id = ... SYNC` and reports what ClickHouse confirmed.
+        Sends `KILL QUERY WHERE query_id = ... SYNC` (or ASYNC) and reports what ClickHouse confirmed.
 
-        `finished()` tells whether the query's result was fully read, which distinguishes
-        a query that already completed from one the server has not registered yet.
+        `confirmed` only when every matching query reports `kill_status = finished`;
+        `requested` when the kill is registered but still pending (`waiting`/`pending`,
+        always the case with ASYNC); `unknown` for any other status (e.g. `cant_cancel`),
+        when the query is not found, or when the KILL call fails. `finished()` tells
+        whether the query already ended on the client side (result fully read, or a server
+        error), which turns "not found" into `already_completed`.
         """
         uuid.UUID(query_id)  # only adapter-generated IDs are interpolated
-        statement = f"KILL QUERY WHERE query_id = '{query_id}' SYNC"
+        statement = f"KILL QUERY WHERE query_id = '{query_id}' {'SYNC' if sync else 'ASYNC'}"
         attempts = _KILL_NOT_FOUND_ATTEMPTS if retry_if_not_found else 1
         for attempt in range(attempts):
             try:
@@ -456,7 +513,10 @@ class ClickHouse(BaseEngine):
             if statuses:
                 if all(status == "finished" for status in statuses):
                     return CancelOutcome.CONFIRMED
-                return CancelOutcome.REQUESTED
+                if all(status == "finished" or status in _KILL_PENDING_STATUSES for status in statuses):
+                    return CancelOutcome.REQUESTED
+                logger.warning("KILL QUERY for %s returned %s", query_id, statuses)
+                return CancelOutcome.UNKNOWN
             if finished is not None and finished():
                 return CancelOutcome.ALREADY_COMPLETED
             if attempt + 1 < attempts:

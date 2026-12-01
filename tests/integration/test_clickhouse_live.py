@@ -312,6 +312,29 @@ def test_cancel_long_running_query_is_confirmed_and_session_stays_usable(admin):
     engine.close()
 
 
+def test_closing_a_partly_read_stream_is_bounded_and_stops_the_query(admin):
+    # Review fix 2: the server is blocked writing to an unread socket; close drops the
+    # stream first, then kills ASYNC, so it does not wait for a send/receive timeout.
+    engine = _engine("default")
+    session = engine.open_session({"max_block_size": 1000})
+    handle = session.submit("SELECT number, toString(number) FROM numbers(100000000000)")
+    first = next(iter(handle.batches()))
+    assert len(first) > 0 and _running(admin, handle.native_id) == 1
+    started = time.monotonic()
+    handle.close()
+    close_s = time.monotonic() - started
+    deadline = time.monotonic() + 10
+    while _running(admin, handle.native_id) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    print(f"\n[clickhouse] close of a partly read stream took {close_s * 1000:.1f} ms")
+    assert close_s < 2.0
+    assert _running(admin, handle.native_id) == 0
+    follow_up = session.submit("SELECT 1")
+    assert sum(len(b) for b in follow_up.batches()) == 1
+    follow_up.close()
+    engine.close()
+
+
 def test_runner_deadline_kills_query_then_runs_next(admin):
     from lakebench.execution import RunPlan, WorkloadRunner, custom_sql_workload
 

@@ -48,11 +48,12 @@ class ProtocolError(Exception):
 
 
 class FakeStream:
-    def __init__(self, batches, error=None):
+    def __init__(self, batches, error=None, events=None):
         self.batches = batches
         self.error = error
         self.entered = False
         self.exited = False
+        self.events = events if events is not None else []
 
     def __enter__(self):
         self.entered = True
@@ -60,6 +61,7 @@ class FakeStream:
 
     def __exit__(self, *exc):
         self.exited = True
+        self.events.append("stream_closed")
 
     def __iter__(self):
         for batch in self.batches:
@@ -88,6 +90,7 @@ class FakeClient:
         self.commands = []
         self.kills = []
         self.streams = []
+        self.events = []
         self.closed = False
 
     def query_arrow_stream(self, sql, settings=None):
@@ -101,7 +104,7 @@ class FakeClient:
                 raise self.error
         finally:
             self.running.discard(query_id)
-        stream = FakeStream(self.batches, self.stream_error)
+        stream = FakeStream(self.batches, self.stream_error, self.events)
         self.streams.append(stream)
         return stream
 
@@ -116,6 +119,7 @@ class FakeClient:
 
     def raw_query(self, statement, fmt=None):
         self.kills.append(statement)
+        self.events.append("kill")
         if isinstance(self.kill_status, Exception):
             raise self.kill_status
         query_id = statement.split("'")[1]
@@ -303,8 +307,9 @@ def test_closing_an_unread_result_kills_the_query():
     time.sleep(0.05)  # first block received, nothing read
     client.running.add(handle.native_id)  # still running on the server
     handle.close()
-    assert client.kills == [f"KILL QUERY WHERE query_id = '{handle.native_id}' SYNC"]
-    assert client.streams[0].exited
+    # Review fix 2: the stream is closed first, then a single ASYNC kill keeps close bounded.
+    assert client.kills == [f"KILL QUERY WHERE query_id = '{handle.native_id}' ASYNC"]
+    assert client.events == ["stream_closed", "kill"]
 
 
 def test_kill_only_interpolates_uuids():
@@ -340,7 +345,99 @@ def test_broken_stream_is_a_connection_error():
     result = _run(_engine(client).open_session(), "SELECT 1")
     (attempt,) = result.attempts
     assert (attempt.status, attempt.error.category) == ("unknown", "connection")
-    assert client.kills == []  # the request is over; nothing to kill
+    # A broken connection does not prove the server stopped: close kills it (ASYNC, once).
+    assert client.kills == [f"KILL QUERY WHERE query_id = '{attempt.native_id}' ASYNC"]
+
+
+# --- review fixes (PR #15) -------------------------------------------------------------------
+
+
+def _wait_running(client):
+    deadline = time.monotonic() + 2
+    while not client.running and time.monotonic() < deadline:
+        time.sleep(0.005)
+
+
+def test_cant_cancel_is_unknown_and_a_complete_result_stays_succeeded():
+    # Review fix 1: only `finished` confirms and only `waiting`/`pending` mean requested.
+    client = FakeClient(exec_seconds=0.4, kill_status="cant_cancel")
+    client.killed = threading.Event()  # cant_cancel: the query keeps running
+
+    def raw_query(statement, fmt=None):
+        client.kills.append(statement)
+        return (json.dumps({"kill_status": "cant_cancel"}) + "\n").encode()
+
+    client.raw_query = raw_query
+    result = _run(_engine(client).open_session(), "SELECT 1", plan=RunPlan(query_timeout_s=0.1))
+    (attempt,) = result.attempts
+    assert (attempt.status, attempt.cancel_outcome, attempt.row_count) == ("succeeded", "unknown", 3)
+    assert attempt.extensions["lakebench"] == {"deadline_exceeded": True}
+
+
+@pytest.mark.parametrize("status, outcome", [("pending", "requested"), ("waiting", "requested"), ("other", "unknown")])
+def test_kill_statuses_map_to_outcomes(status, outcome):
+    client = FakeClient(exec_seconds=5, kill_status=status)
+    handle = _engine(client).open_session().submit("SELECT 1")
+    _wait_running(client)
+    assert handle.cancel().value == outcome
+    client.killed.set()
+    with pytest.raises(ExecutionError):
+        list(handle.batches())
+    handle.close()
+
+
+class ArrowInvalid(Exception):
+    """Like pyarrow.lib.ArrowInvalid: a client-side decode error, no server code."""
+
+
+def test_client_decode_error_still_kills_on_close():
+    # Review fix 3: a decode error does not end the server query, so close kills it.
+    client = FakeClient(exec_seconds=0, stream_error=ArrowInvalid("Invalid IPC message"))
+    result = _run(_engine(client).open_session(), "SELECT 1")
+    (attempt,) = result.attempts
+    assert (attempt.status, attempt.error.category) == ("failed", "client")
+    assert client.kills == [f"KILL QUERY WHERE query_id = '{attempt.native_id}' ASYNC"]
+    assert client.events == ["stream_closed", "kill"]
+
+
+def test_server_error_mid_stream_needs_no_kill():
+    client = FakeClient(
+        exec_seconds=0, stream_error=FakeServerError("Code: 241. Memory limit", 241, "MEMORY_LIMIT_EXCEEDED")
+    )
+    result = _run(_engine(client).open_session(), "SELECT 1")
+    (attempt,) = result.attempts
+    assert (attempt.status, attempt.error.code) == ("failed", "MEMORY_LIMIT_EXCEEDED")
+    assert client.kills == []
+
+
+def test_cancel_after_a_server_error_is_already_completed_without_a_kill():
+    # Review fix 4: no ~1 s not-found retry loop for a query the server already ended.
+    client = FakeClient(error=FakeServerError("Code: 62. Syntax error", 62, "SYNTAX_ERROR"))
+    handle = _engine(client).open_session().submit("SELEC 1")
+    with pytest.raises(ExecutionError):
+        list(handle.batches())
+    started = time.monotonic()
+    assert handle.cancel() == CancelOutcome.ALREADY_COMPLETED
+    assert time.monotonic() - started < 0.05
+    handle.close()
+    assert client.kills == []
+
+
+def test_close_stays_bounded_when_the_kill_is_slow():
+    client = FakeClient(exec_seconds=0)
+
+    def slow_kill(statement, fmt=None):
+        client.kills.append(statement)
+        time.sleep(0.2)
+        return b""
+
+    client.raw_query = slow_kill
+    handle = _engine(client).open_session().submit("SELECT 1")
+    time.sleep(0.05)
+    started = time.monotonic()
+    handle.close()
+    assert time.monotonic() - started < 0.5  # one ASYNC attempt, no not-found retries
+    assert len(client.kills) == 1
 
 
 # --- legacy engine methods -----------------------------------------------------------------
@@ -421,6 +518,35 @@ def test_constructor_access_token_plaintext_port_and_supplied_metadata(fake_modu
     assert (engine.version, engine.get_total_cores(), engine.get_compute_size()) == ("25.8", 16, "16vCPU")
     assert engine._killer() is not engine.client
     assert fake_module[1]["send_receive_timeout"] == 10
+
+
+@pytest.mark.parametrize("key", ["generic_args", "headers"])
+def test_client_options_cannot_override_session_or_retry_options(fake_module, key):
+    # Review fix 5.
+    with pytest.raises(ValueError, match=key):
+        ClickHouse(host="h", password="p", client_options={key: {"query_retries": 2}})
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "5", float("nan")])
+def test_cancel_timeout_must_be_positive(fake_module, value):
+    # Review fix 6.
+    with pytest.raises(ValueError, match="cancel_timeout_s"):
+        ClickHouse(host="h", password="p", cancel_timeout_s=value)
+
+
+def test_cancel_timeout_keeps_fractions_and_is_capped(fake_module):
+    engine = ClickHouse(host="h", password="p", cancel_timeout_s=0.5)
+    assert engine.cancel_timeout_s == 0.5
+    killer = engine._killer()
+    # get_client() truncates timeouts to int (0 disables them), so it gets the ceiling...
+    assert (fake_module[1]["connect_timeout"], fake_module[1]["send_receive_timeout"]) == (1, 1)
+    urllib3 = pytest.importorskip("urllib3")
+    # ...and the exact value is set on the client's timeout.
+    assert isinstance(killer.timeout, urllib3.Timeout)
+    assert (killer.timeout.connect_timeout, killer.timeout.read_timeout) == (0.5, 0.5)
+    capped = ClickHouse(host="h", password="p", cancel_timeout_s=100)
+    assert capped.cancel_timeout_s == clickhouse_module.MAX_CANCEL_TIMEOUT_S
+    assert 2 * clickhouse_module.MAX_CANCEL_TIMEOUT_S < 30  # runner watcher join
 
 
 @pytest.mark.parametrize(
