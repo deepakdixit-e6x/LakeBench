@@ -1,6 +1,6 @@
 [project]
 name = "lakebench"
-version = "2.2.0+e6.7"
+version = "2.2.0+e6.8"
 authors = [
     { name="Miles Cole" },
 ]
