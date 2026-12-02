@@ -149,7 +149,8 @@ LOADERS: dict[str, LoaderSpec] = {
         output_format="iceberg",
         options=ICEBERG_OPTIONS,
         install_extra="iceberg",
-        required_modules=("pyiceberg", "pyarrow"),
+        # The throwaway write catalog is pyiceberg's SQLite catalog (sqlalchemy).
+        required_modules=("pyiceberg", "pyarrow", "sqlalchemy"),
         writer="pyiceberg",
         writer_pin=PYICEBERG_PIN,
     ),

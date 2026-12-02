@@ -36,6 +36,10 @@ OPTION_NAMES = (
     "batch_rows",
 )
 DEFAULT_TARGET_FILE_SIZE = 512 * 1024 * 1024
+#: Rows per Parquet row group unless max_row_group_size says otherwise (delta-rs uses the same).
+DEFAULT_ROW_GROUP_ROWS = 1024 * 1024
+#: Codec names pyarrow's writer takes (UNCOMPRESSED is "none" there).
+_PYARROW_CODECS = {"UNCOMPRESSED": "none"}
 
 
 def check_compression_level(compression: str, level: Any) -> Optional[str]:
@@ -84,9 +88,10 @@ class IcebergLoader:
       table folder and writes a new table (unlike Delta, the old table is gone if the write fails).
     - ``target_file_size``: data file size in bytes before a new file starts (default 512 MiB).
     - ``compression`` / ``compression_level``: Parquet codec (default ``ZSTD``) and level.
-    - ``max_row_group_size``: maximum rows per Parquet row group.
+    - ``max_row_group_size``: rows per Parquet row group (default 1,048,576); batches are buffered
+      up to this size, so row groups match Delta's.
     - ``format_version``: Iceberg table format version, 1 or 2 (default 2).
-    - ``properties``: Iceberg table properties.
+    - ``properties``: Iceberg table properties (not ``format-version`` or ``write.*``).
     - ``batch_rows``: rows per streamed batch (memory, default 65536).
 
     Partitioning is not offered: data files are registered as written.
@@ -107,15 +112,23 @@ class IcebergLoader:
         if problem:
             raise ValueError(problem + ".")
         self.format_version = options.get("format_version", 2)
-        if self.format_version not in FORMAT_VERSIONS:
+        if isinstance(self.format_version, bool) or self.format_version not in FORMAT_VERSIONS:
             raise ValueError(f"format_version must be one of: {', '.join(map(str, FORMAT_VERSIONS))}.")
-        self.target_file_size = int(options.get("target_file_size") or DEFAULT_TARGET_FILE_SIZE)
+        target = options.get("target_file_size")
+        self.target_file_size = DEFAULT_TARGET_FILE_SIZE if target is None else int(target)
         self.batch_rows = int(options.get("batch_rows", 65536))
-        if self.batch_rows < 1 or self.target_file_size < 1:
-            raise ValueError("batch_rows and target_file_size must be positive.")
+        row_group = options.get("max_row_group_size")
+        self.max_row_group_size = DEFAULT_ROW_GROUP_ROWS if row_group is None else int(row_group)
+        if min(self.batch_rows, self.target_file_size, self.max_row_group_size) < 1:
+            raise ValueError("batch_rows, target_file_size and max_row_group_size must be positive.")
         properties = options.get("properties") or {}
         if not all(isinstance(k, str) and isinstance(v, str) for k, v in properties.items()):
             raise ValueError("properties must map strings to strings.")
+        reserved = sorted(k for k in properties if k == "format-version" or k.startswith("write."))
+        if reserved:
+            # LakeBench writes the data files itself: write.* properties would describe files it did
+            # not produce that way, and format-version is the format_version option.
+            raise ValueError(f"properties may not set {', '.join(reserved)}; use the loader options instead.")
         self.properties = dict(properties)
 
     @staticmethod
@@ -145,57 +158,94 @@ class IcebergLoader:
         check_row_counts: bool = True,
     ) -> Dict[str, Any]:
         """Writes one table; returns ``{"rows", "transform_stats", "metadata_location"}``. Raises `LoadError`."""
+        import pyarrow as pa
         import pyarrow.fs as pafs
         import pyarrow.parquet as pq
         from pyiceberg.io.pyarrow import schema_to_pyarrow
 
         fs, root = storage.filesystem(table_uri, storage_options)
-        location = table_uri if not storage.is_local(table_uri) else "file://" + storage.local_path(table_uri)
-        metadata_dir = f"{root.rstrip('/')}/metadata"
-        if fs.get_file_info(metadata_dir).type != pafs.FileType.NotFound:
-            if self.mode == "error":
-                raise LoadError(f"Table {source.name}: an Iceberg table already exists at {table_uri}.")
-            fs.delete_dir(root)
+        root = root.rstrip("/")
+        if storage.is_local(table_uri) and any(char in root for char in "#?"):
+            raise LoadError(
+                f"Table {source.name}: Iceberg tables cannot be written to a local path containing '#' or '?' "
+                f"({table_uri}); pyiceberg reads such paths as URI fragments or queries."
+            )
+        location = _location_uri(table_uri, root)
+        existing = fs.get_file_info(root).type != pafs.FileType.NotFound
+        if existing:
+            contents = fs.get_file_info(pafs.FileSelector(root, allow_not_found=True))
+            names = {entry.base_name for entry in contents}
+            if names and self.mode == "error":
+                raise LoadError(
+                    f"Table {source.name}: {table_uri} is not empty; use mode 'overwrite' to replace an Iceberg table."
+                )
+            if names and not names <= {"metadata", "data"}:
+                # Never delete what is not an Iceberg table written here (e.g. a Delta table).
+                raise LoadError(
+                    f"Table {source.name}: {table_uri} holds files other than an Iceberg table; not overwritten."
+                )
+            if names:
+                fs.delete_dir_contents(root)
         stats = TransformStats()
         written: List[str] = []
         rows = 0
         properties = {
+            **self.properties,
             "write.parquet.compression-codec": self.compression.lower(),
             "format-version": str(self.format_version),
-            **self.properties,
         }
         workdir = tempfile.mkdtemp(prefix="lakebench-iceberg-")
+        state: Dict[str, Any] = {"writer": None, "out": None}
+
+        def close_file(abort: bool = False):
+            writer, out = state["writer"], state["out"]
+            state["writer"] = state["out"] = None
+            if writer is None:
+                return
+            try:
+                writer.close()
+            finally:
+                if abort and hasattr(out, "abort"):
+                    out.abort()  # S3: abandon the multipart upload instead of completing it
+                else:
+                    out.close()
+
         try:
             catalog = self._catalog(workdir, table_uri, storage_options)
             table = catalog.create_table(
                 f"lakebench.{source.name}", schema=source.target_schema, location=location, properties=properties
             )
             writer_schema = schema_to_pyarrow(table.schema())
-            data_dir = f"{root.rstrip('/')}/data"
+            data_dir = f"{root}/data"
             fs.create_dir(data_dir)
-            writer = None
-            out = None
-            kwargs: Dict[str, Any] = {"compression": self.compression.lower()}
+            kwargs: Dict[str, Any] = {"compression": _PYARROW_CODECS.get(self.compression, self.compression.lower())}
             if self.options.get("compression_level") is not None:
                 kwargs["compression_level"] = int(self.options["compression_level"])
+            pending: List[Any] = []
+            pending_rows = 0
 
-            def close_file():
-                nonlocal writer, out
-                if writer is not None:
-                    writer.close()
-                    out.close()
-                    writer = out = None
+            def flush():
+                nonlocal pending, pending_rows
+                if not pending:
+                    return
+                if state["writer"] is None:
+                    name = f"{data_dir}/{uuid.uuid4().hex}.parquet"
+                    state["out"] = fs.open_output_stream(name)
+                    state["writer"] = pq.ParquetWriter(state["out"], writer_schema, **kwargs)
+                    written.append(name)
+                chunk = pa.Table.from_batches(pending, schema=writer_schema)
+                state["writer"].write_table(chunk, row_group_size=self.max_row_group_size)
+                pending, pending_rows = [], 0
+                if state["out"].tell() >= self.target_file_size:
+                    close_file()
 
             for batch in source.batches(self.batch_rows, stats):
-                if writer is None:
-                    name = f"{data_dir}/{uuid.uuid4().hex}.parquet"
-                    out = fs.open_output_stream(name)
-                    writer = pq.ParquetWriter(out, writer_schema, **kwargs)
-                    written.append(name)
-                writer.write_batch(batch.cast(writer_schema), row_group_size=self.options.get("max_row_group_size"))
+                pending.append(batch.cast(writer_schema))
+                pending_rows += batch.num_rows
                 rows += batch.num_rows
-                if out.tell() >= self.target_file_size:
-                    close_file()
+                if pending_rows >= self.max_row_group_size:
+                    flush()
+            flush()
             close_file()
             expected = source.expected_rows if check_row_counts else None
             if expected is not None and rows != expected:
@@ -207,11 +257,14 @@ class IcebergLoader:
                 # One snapshot for all files; they carry Iceberg field IDs, so no name mapping is needed.
                 table.add_files([_file_uri(table_uri, path) for path in written])
             metadata_location = catalog.load_table(f"lakebench.{source.name}").metadata_location
-        except LoadError:
-            _remove_table(fs, root)
-            raise
-        except Exception as error:
-            _remove_table(fs, root)
+        except BaseException as error:
+            try:
+                close_file(abort=True)
+            except Exception:
+                pass
+            _remove_written(fs, root, written, created=not existing)
+            if isinstance(error, LoadError) or not isinstance(error, Exception):
+                raise
             raise LoadError(f"Table {source.name}: Iceberg write to {table_uri} failed: {error}") from error
         finally:
             import shutil
@@ -223,12 +276,24 @@ class IcebergLoader:
 def _file_uri(table_uri: str, path: str) -> str:
     """The URI of ``path`` (a path within the table's filesystem) in the table URI's scheme."""
     if storage.is_local(table_uri):
+        # pyiceberg splits file URIs at '#'/'?' and does not decode %-escapes; such paths are
+        # rejected before writing (see `write_table`), so the plain form is exact here.
         return "file://" + path
     return f"{storage.scheme(table_uri)}://{path}"
 
 
-def _remove_table(fs, root: str) -> None:
+def _location_uri(table_uri: str, root: str) -> str:
+    return _file_uri(table_uri, root)
+
+
+def _remove_written(fs, root: str, written: List[str], *, created: bool) -> None:
+    """Removes what this load wrote: the whole folder if it created it, else its data and metadata."""
     try:
-        fs.delete_dir(root)
+        if created:
+            fs.delete_dir(root)
+            return
+        for path in written:
+            fs.delete_file(path)
+        fs.delete_dir(f"{root}/metadata")
     except Exception:  # nothing written yet, or already gone
         pass

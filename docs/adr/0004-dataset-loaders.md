@@ -117,12 +117,18 @@ image with a TPC-H SF0.01 generate-and-load job.
   `lakebench.load.iceberg_metadata_locations` (engines read it directly, e.g. DuckDB
   `iceberg_scan`, or register it). Options: `mode`, `target_file_size`, `compression`,
   `compression_level`, `max_row_group_size`, `format_version` (1/2), `properties`, `batch_rows`.
-  No partitioning (files are registered as written). `overwrite` deletes the table folder before
-  writing (unlike Delta, the old table is gone if the write fails). A row-count mismatch fails
-  before commit and removes the files written.
+  No partitioning (files are registered as written). Batches are buffered into row groups of
+  `max_row_group_size` rows (default 1,048,576, like delta-rs). `error` refuses a non-empty
+  folder; `overwrite` replaces only an Iceberg table (a folder with other content, e.g. a Delta
+  table, is refused) and, unlike Delta, the old table is gone if the write fails. A failed load
+  closes its files (S3 uploads aborted) and removes only what it wrote. `properties` may not set
+  `format-version` or `write.*` (LakeBench writes the files). Local paths containing `#` or `?`
+  are refused (pyiceberg treats them as URI fragments/queries).
 - Iceberg has no 8/16-bit integers: they are written as 32-bit `int` (type checks treat integer
   widths as one family).
-- **Verification**: `format="iceberg"` reads each table's latest `metadata/*.metadata.json`
+- **Verification**: `format="iceberg"` reads each table's current metadata: the location a load
+  published when known (verify after load, `verify_manifest`, `metadata_locations=`), else
+  `version-hint.text`, else the highest-numbered `metadata/*.metadata.json`
   (completeness: a readable current snapshot; schema: the table schema; row counts: the
   snapshot summary `total-records`, or manifest file counts). Snapshots with position or
   equality delete files report an `error` row count, as Delta tables with deletion vectors do.

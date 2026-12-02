@@ -443,6 +443,10 @@ def run_dataset_job(
         if request["scale"] is None and "loaded" in datasets:
             # The load may take its scale from the source manifest; verify at that scale.
             request["scale"] = datasets["loaded"].get("generation_scale")
+        if "loaded" in datasets:
+            # Iceberg: verify exactly the metadata files the load published.
+            load_extension = datasets["loaded"].get("extensions", {}).get("lakebench.load", {})
+            request["metadata_locations"] = load_extension.get("iceberg_metadata_locations")
         event("verify", "started", location=request["location"], format=request["format"])
         try:
             verification = verify_dataset(**request, storage_options=verify_storage)

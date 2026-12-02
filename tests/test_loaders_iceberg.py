@@ -54,7 +54,7 @@ def test_tpch_tables_load_as_iceberg_with_one_snapshot_and_field_ids(tmp_path):
     _raw(tmp_path / "raw")
     manifest = load_dataset(
         "tpch", str(tmp_path / "raw"), str(tmp_path / "ice"), loader="pyiceberg", tables=["region", "nation"], scale=1,
-        options={"target_file_size": 1, "batch_rows": 1},
+        options={"target_file_size": 1, "batch_rows": 1, "max_row_group_size": 1},
     )  # fmt: skip
     assert manifest.format == "iceberg" and {t.name: t.row_count for t in manifest.tables} == {
         "nation": 25,
@@ -70,7 +70,7 @@ def test_tpch_tables_load_as_iceberg_with_one_snapshot_and_field_ids(tmp_path):
     data = region.scan().to_arrow().sort_by("r_regionkey")
     assert data.column("r_name").to_pylist() == [f"r{i}" for i in range(5)]
     files = list((tmp_path / "ice" / "region" / "data").glob("*.parquet"))
-    assert len(files) == 5  # target_file_size=1 with batch_rows=1: one file per batch
+    assert len(files) == 5  # one-row row groups and target_file_size=1: one file per row group
     assert pq.ParquetFile(files[0]).schema_arrow.field("r_regionkey").metadata == {b"PARQUET:field_id": b"1"}
 
 
@@ -95,7 +95,7 @@ def test_modes_and_failures_leave_no_partial_table(tmp_path):
     _raw(tmp_path / "raw")
     args = ("tpch", str(tmp_path / "raw"), str(tmp_path / "ice"))
     load_dataset(*args, loader="pyiceberg", tables=["region"])
-    with pytest.raises(LoadError, match="already exists"):
+    with pytest.raises(LoadError, match="not empty"):
         load_dataset(*args, loader="pyiceberg", tables=["region"])
     assert (tmp_path / "ice" / "region" / "metadata").exists()  # the existing table is untouched
     again = load_dataset(*args, loader="pyiceberg", tables=["region"], options={"mode": "overwrite"})
@@ -231,3 +231,105 @@ def test_dataset_job_loads_iceberg_and_verifies_it(tmp_path):
     assert result["verification"]["format"] == "iceberg" and result["verification"]["status"] == "passed"
     alone = lb.verify_dataset("tpch", str(tmp_path / "ice"), format="iceberg", scale=1, tables=["region"])
     assert alone["status"] == "passed"
+
+
+# --- review follow-ups ---------------------------------------------------------------
+
+
+def test_never_deletes_data_it_did_not_write(tmp_path):
+    deltalake = pytest.importorskip("deltalake")
+    from lakebench.loaders import LoadError, load_dataset
+
+    deltalake.write_deltalake(str(tmp_path / "tgt" / "region"), _region())
+    _write(tmp_path / "short" / "region" / "r.parquet", _region(rows=2))
+    for mode in ("error", "overwrite"):
+        with pytest.raises(LoadError, match="not empty|other than an Iceberg table"):
+            load_dataset("tpch", str(tmp_path / "short"), str(tmp_path / "tgt"), loader="pyiceberg",
+                         tables=["region"], options={"mode": mode})  # fmt: skip
+    assert (tmp_path / "tgt" / "region" / "_delta_log").exists()  # the Delta table is untouched
+
+
+def test_uncompressed_and_row_group_buffering(tmp_path):
+    from lakebench.loaders import load_dataset
+
+    _raw(tmp_path / "raw")
+    load_dataset("tpch", str(tmp_path / "raw"), str(tmp_path / "ice"), loader="pyiceberg", tables=["nation"],
+                 options={"compression": "UNCOMPRESSED", "batch_rows": 2})  # fmt: skip
+    (path,) = list((tmp_path / "ice" / "nation" / "data").glob("*.parquet"))
+    metadata = pq.ParquetFile(path).metadata
+    assert metadata.num_row_groups == 1 and metadata.row_group(0).column(0).compression == "UNCOMPRESSED"
+    load_dataset("tpch", str(tmp_path / "raw"), str(tmp_path / "ice2"), loader="pyiceberg", tables=["nation"],
+                 options={"batch_rows": 2, "max_row_group_size": 10})  # fmt: skip
+    (path,) = list((tmp_path / "ice2" / "nation" / "data").glob("*.parquet"))
+    assert [pq.ParquetFile(path).metadata.row_group(i).num_rows for i in range(3)] == [10, 10, 5]
+
+
+def test_paths_with_spaces_work_and_fragment_characters_are_refused(tmp_path):
+    from lakebench.dataset.checks import check_dataset_files
+    from lakebench.loaders import LoadError, load_dataset
+
+    _raw(tmp_path / "raw")
+    target = tmp_path / "run 1"
+    manifest = load_dataset("tpch", str(tmp_path / "raw"), str(target), loader="pyiceberg", tables=["region"])
+    assert manifest.tables[0].row_count == 5
+    assert [r.status for r in check_dataset_files("tpch", str(target), 1, format="iceberg", tables=["region"])] == [
+        "passed", "passed", "passed"]  # fmt: skip
+    with pytest.raises(LoadError, match="'#' or '\\?'"):
+        load_dataset("tpch", str(tmp_path / "raw"), str(tmp_path / "run#1"), loader="pyiceberg", tables=["region"])
+    assert not (tmp_path / "run#1").exists()
+
+
+def test_option_edge_cases_and_reserved_properties():
+    from lakebench.loaders import IcebergLoader
+
+    for bad, message in (
+        ({"target_file_size": 0}, "positive"),
+        ({"max_row_group_size": 0}, "positive"),
+        ({"format_version": True}, "format_version"),
+        ({"properties": {"format-version": "1"}}, "format-version"),
+        ({"properties": {"write.target-file-size-bytes": "1"}}, "write.target-file-size-bytes"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            IcebergLoader(**bad)
+
+
+def test_failed_writes_close_and_remove_what_they_wrote(tmp_path, monkeypatch):
+    from lakebench.loaders import LoadError, load_dataset, sources
+
+    _raw(tmp_path / "raw")
+    original = sources.TableSource.batches
+
+    def failing(self, batch_rows, stats):
+        yield from original(self, batch_rows, stats)
+        raise RuntimeError("source read failed")
+
+    monkeypatch.setattr(sources.TableSource, "batches", failing)
+    with pytest.raises(LoadError, match="source read failed"):
+        load_dataset("tpch", str(tmp_path / "raw"), str(tmp_path / "ice"), loader="pyiceberg", tables=["nation"])
+    assert not (tmp_path / "ice" / "nation").exists()
+
+
+def test_loader_needs_sqlalchemy_to_count_as_installed():
+    from lakebench_api.loaders import LOADERS
+
+    assert "sqlalchemy" in LOADERS["pyiceberg"].required_modules
+
+
+def test_verification_uses_the_published_metadata_file(tmp_path):
+    import shutil
+
+    from lakebench.dataset.checks import check_row_counts
+    from lakebench.loaders import load_dataset
+
+    _raw(tmp_path / "raw")
+    manifest = load_dataset("tpch", str(tmp_path / "raw"), str(tmp_path / "ice"), loader="pyiceberg", tables=["nation"])
+    published = manifest.extensions["lakebench.load"]["iceberg_metadata_locations"]
+    metadata_dir = tmp_path / "ice" / "nation" / "metadata"
+    current = next(metadata_dir.glob("00001-*.metadata.json"))
+    # An orphan, higher-numbered metadata file (a failed engine commit) pointing at no snapshot.
+    shutil.copy(next(metadata_dir.glob("00000-*.metadata.json")), metadata_dir / "00009-orphan.metadata.json")
+    by_highest = check_row_counts("tpch", str(tmp_path / "ice"), 1, format="iceberg", tables=["nation"])
+    assert by_highest.tables[0].details["metadata_file"] == "00009-orphan.metadata.json"
+    pinned = check_row_counts("tpch", str(tmp_path / "ice"), 1, format="iceberg", tables=["nation"],
+                              metadata_locations=published)  # fmt: skip
+    assert pinned.status == "passed" and pinned.tables[0].details["metadata_file"] == current.name
