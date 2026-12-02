@@ -345,6 +345,15 @@ class DataFusion(BaseEngine):
 
         self.table_format = table_format
         self.table_provider = "native_parquet" if table_format == "parquet" else delta_provider
+        #: The provider asked for; `table_provider` is the one used (they differ on S3, see below).
+        self.configured_table_provider = self.table_provider
+        from ._object_store import is_s3
+
+        if self.table_provider == "delta_table_provider" and is_s3(schema_or_working_directory_uri):
+            # deltalake's FFI table provider cannot reach DataFusion's registered object stores
+            # (data reads fail with "No suitable object store"); the Arrow dataset bridge reads
+            # through delta-rs's own storage. Reported as the effective provider.
+            self.table_provider = "arrow_dataset"
 
         config = SessionConfig().with_information_schema(True)
         if target_partitions is not None:
@@ -383,6 +392,7 @@ class DataFusion(BaseEngine):
             {
                 "table_format": self.table_format,
                 "table_provider": self.table_provider,
+                "configured_table_provider": self.configured_table_provider,
                 "memory_pool": self.memory_pool,
                 "sqlglot_dialect": self.SQLGLOT_DIALECT,
             }
@@ -423,6 +433,7 @@ class DataFusion(BaseEngine):
         settings = {
             "lakebench.table_format": self.table_format,
             "lakebench.table_provider": self.table_provider,
+            "lakebench.configured_table_provider": self.configured_table_provider,
             "lakebench.memory_pool": self.memory_pool,
         }
         if self.table_providers:
@@ -445,95 +456,59 @@ class DataFusion(BaseEngine):
         - ``arrow_dataset``: ``DeltaTable.to_pyarrow_dataset()`` via the Arrow dataset bridge.
         """
         raw_name = f"__lakebench_raw_{table_name}"
-        for name in (table_name, raw_name):
-            if self.ctx.table_exist(name):
-                self.ctx.deregister_table(name)
         uri = self.table_uri(table_name)
+        provider = self.table_provider
         delta_table = None
-        if self.table_provider != "native_parquet":
+        if provider != "native_parquet":
             from deltalake import DeltaTable
 
             delta_table = DeltaTable(uri, storage_options=self.storage_options or None)
-            self.table_versions[table_name] = str(delta_table.version())
-
-        provider = self.table_provider
-        if provider == "delta_table_provider" and self._on_object_store():
-            # deltalake's FFI table provider cannot reach DataFusion's registered object stores
-            # (data reads fail with "No suitable object store"); the Arrow dataset bridge reads
-            # through delta-rs's own storage. Recorded per table in table_providers.
-            provider = "arrow_dataset"
+            names = list(delta_table.schema().to_arrow().names)
+            source = delta_table.to_pyarrow_dataset() if provider == "arrow_dataset" else delta_table
+        else:
+            source = None
+            names = None  # known once the listing table is registered
+        if names is not None:
+            self._check_case_clashes(table_name, names)  # before anything is replaced
+        for name in (table_name, raw_name):
+            if self.ctx.table_exist(name):
+                self.ctx.deregister_table(name)
 
         def register(name: str) -> None:
             if provider == "native_parquet":
                 self.ctx.register_parquet(name, uri)
             elif provider == "delta_table_provider":
-                self.ctx.register_table(name, delta_table)
+                self.ctx.register_table(name, source)
             else:
-                self.ctx.register_dataset(name, delta_table.to_pyarrow_dataset())
+                self.ctx.register_dataset(name, source)
 
-        register(raw_name)
-        if self._needs_lowercase_view(table_name, raw_name):
-            self._expose_lowercase(table_name, raw_name)
+        if names is not None and all(name == name.lower() for name in names):
+            register(table_name)  # lower-case tables: registered once, directly, as before
+            lowercased = False
         else:
-            # Lower-case tables are registered directly under their name, exactly as before.
-            self.ctx.deregister_table(raw_name)
-            register(table_name)
-            self.lowercased_tables.discard(table_name)
+            register(raw_name)
+            names = [field.name for field in self.ctx.table(raw_name).schema()]
+            try:
+                self._check_case_clashes(table_name, names)
+            except ValueError:
+                self.ctx.deregister_table(raw_name)
+                raise
+            lowercased = any(name != name.lower() for name in names)
+            if lowercased:
+                self._expose_lowercase(table_name, raw_name, names)
+            else:
+                self.ctx.register_view(table_name, self.ctx.table(raw_name))
+        if delta_table is not None:
+            self.table_versions[table_name] = str(delta_table.version())
+        (self.lowercased_tables.add if lowercased else self.lowercased_tables.discard)(table_name)
+        if self.lowercased_tables:
+            self.extended_engine_metadata["column_names_lowercased"] = ",".join(sorted(self.lowercased_tables))
+        else:
+            self.extended_engine_metadata.pop("column_names_lowercased", None)
         self.table_providers[table_name] = provider
 
-    def _on_object_store(self) -> bool:
-        from urllib.parse import urlparse
-
-        return urlparse(self.schema_or_working_directory_uri or "").scheme in ("s3", "s3a")
-
-    def _register_object_store(self) -> None:
-        """Registers the S3 bucket of an s3:// working directory, from delta-rs style storage options.
-
-        DataFusion reads Delta (FFI provider) and Parquet data files through its own object
-        stores, so the bucket must be registered in the session (credentials from the options,
-        or the AWS environment/instance credentials when no keys are given).
-        """
-        from urllib.parse import urlparse
-
-        uri = self.schema_or_working_directory_uri or ""
-        parsed = urlparse(uri)
-        if parsed.scheme not in ("s3", "s3a"):
-            return
-        from datafusion.object_store import AmazonS3
-
-        options = {str(k).lower(): v for k, v in (self.storage_options or {}).items() if v not in (None, "")}
-
-        def first(*names):
-            return next((str(options[n]) for n in names if n in options), None)
-
-        endpoint = first("aws_endpoint_url", "aws_endpoint", "endpoint_url", "endpoint")
-        allow_http = (first("aws_allow_http", "allow_http") or "").lower() in ("1", "true", "yes", "on")
-        store = AmazonS3(
-            bucket_name=parsed.netloc,
-            region=first("aws_region", "region", "aws_default_region"),
-            access_key_id=first("aws_access_key_id", "access_key_id"),
-            secret_access_key=first("aws_secret_access_key", "secret_access_key"),
-            session_token=first("aws_session_token", "session_token", "aws_token"),
-            endpoint=endpoint,
-            allow_http=allow_http or bool(endpoint and endpoint.startswith("http://")),
-        )
-        self.ctx.register_object_store("s3://", store, parsed.netloc)
-
-    def _needs_lowercase_view(self, table_name: str, raw_name: str) -> bool:
-        return any(field.name != field.name.lower() for field in self.ctx.table(raw_name).schema())
-
-    def _expose_lowercase(self, table_name: str, raw_name: str) -> None:
-        """Registers ``table_name`` with lower-case column names.
-
-        DataFusion lower-cases unquoted identifiers, so tables written with upper-case column
-        names (e.g. by Spark/Databricks: ``L_SHIPDATE``) would not match the canonical queries.
-        Tables with any non-lower-case column get a view aliasing each column to its lower-case
-        name (the provider stays registered under an internal name).
-        """
-        import datafusion
-
-        frame = self.ctx.table(raw_name)
-        names = [field.name for field in frame.schema()]
+    @staticmethod
+    def _check_case_clashes(table_name: str, names) -> None:
         lowered = [name.lower() for name in names]
         clashes = sorted({name for name in lowered if lowered.count(name) > 1})
         if clashes:
@@ -541,13 +516,37 @@ class DataFusion(BaseEngine):
                 f"Table {table_name} has columns that differ only by case ({', '.join(clashes)}); "
                 "they cannot be exposed under lower-case names."
             )
-        self.ctx.register_view(
-            # A quoted identifier keeps its case (unquoted ones are lower-cased by DataFusion).
-            table_name,
-            frame.select(*[datafusion.col('"' + name.replace('"', '""') + '"').alias(name.lower()) for name in names]),
-        )
-        self.lowercased_tables.add(table_name)
-        self.extended_engine_metadata["column_names_lowercased"] = ",".join(sorted(self.lowercased_tables))
+
+    def _register_object_store(self) -> None:
+        """Registers the bucket of an s3:// (or s3a://) working directory as a DataFusion object store.
+
+        Native Parquet listing tables read through DataFusion's object stores; credentials come
+        from the delta-rs style storage options, else the AWS environment.
+        """
+        from urllib.parse import urlparse
+
+        from ._object_store import datafusion_s3_store, is_s3
+
+        uri = self.schema_or_working_directory_uri or ""
+        if not is_s3(uri):
+            return
+        parsed = urlparse(uri)
+        store = datafusion_s3_store(parsed.netloc, self.storage_options)
+        # Table URIs keep the working directory's scheme, so register it (and s3://) explicitly.
+        for scheme in dict.fromkeys((f"{parsed.scheme}://", "s3://")):
+            self.ctx.register_object_store(scheme, store, parsed.netloc)
+
+    def _expose_lowercase(self, table_name: str, raw_name: str, names) -> None:
+        """Registers ``table_name`` as a view aliasing each column of ``raw_name`` to lower case.
+
+        DataFusion lower-cases unquoted identifiers, so tables written with upper-case column
+        names (e.g. by Spark/Databricks: ``L_SHIPDATE``) would not match the canonical queries.
+        A quoted identifier keeps the source case.
+        """
+        import datafusion
+
+        columns = [datafusion.col('"' + name.replace('"', '""') + '"').alias(name.lower()) for name in names]
+        self.ctx.register_view(table_name, self.ctx.table(raw_name).select(*columns))
 
     def load_parquet_to_delta(self, *args, **kwargs):
         raise NotImplementedError(

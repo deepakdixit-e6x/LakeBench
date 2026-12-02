@@ -76,12 +76,13 @@ def test_columns_differing_only_by_case_are_refused(tmp_path):
 
 
 def test_s3fs_options_mapping():
-    from lakebench.engines.base import s3fs_options
+    from lakebench.engines._object_store import s3fs_options
 
     assert s3fs_options(
         {"AWS_ACCESS_KEY_ID": "k", "aws_secret_access_key": "s", "aws_session_token": "t", "aws_region": "eu-west-1",
-         "aws_endpoint_url": "http://h:9000", "aws_allow_http": "true", "AWS_S3_ALLOW_UNSAFE_RENAME": "true", "anon": False}
-    ) == {"key": "k", "secret": "s", "token": "t", "anon": False,
+         "aws_endpoint_url": "http://h:9000", "aws_allow_http": "true", "AWS_S3_ALLOW_UNSAFE_RENAME": "true", "anon": False,
+         "AWS_PROFILE": "p", "AWS_EC2_METADATA_DISABLED": "true"}
+    ) == {"key": "k", "secret": "s", "token": "t", "anon": False, "profile": "p",
           "client_kwargs": {"region_name": "eu-west-1", "endpoint_url": "http://h:9000"}}  # fmt: skip
 
 
@@ -107,7 +108,7 @@ def test_object_store_filesystem_is_created_only_when_used(monkeypatch):
 
 
 def test_duckdb_s3_secret_sql():
-    from lakebench.engines.duckdb import duckdb_s3_secret_sql
+    from lakebench.engines._object_store import duckdb_s3_secret_sql
 
     keyed = duckdb_s3_secret_sql({"aws_access_key_id": "k'1", "aws_secret_access_key": "s", "aws_session_token": "t",
                                   "aws_region": "us-east-1", "aws_endpoint_url": "http://localhost:9000"})  # fmt: skip
@@ -116,5 +117,78 @@ def test_duckdb_s3_secret_sql():
         "REGION 'us-east-1', ENDPOINT 'localhost:9000', URL_STYLE 'path', USE_SSL false);"
     )
     assert duckdb_s3_secret_sql({"aws_region": "eu-west-1"}) == (
-        "CREATE OR REPLACE SECRET lakebench_s3 (TYPE S3, PROVIDER credential_chain, REGION 'eu-west-1');"
+        "CREATE OR REPLACE SECRET lakebench_s3 (TYPE S3, PROVIDER credential_chain, VALIDATION 'none', REGION 'eu-west-1');"
     )
+
+
+def test_scheme_less_endpoint_follows_allow_http():
+    from lakebench.engines._object_store import duckdb_s3_secret_sql, s3_settings, s3fs_options
+
+    plain = {"aws_endpoint_url": "localhost:9000", "aws_allow_http": "true"}
+    assert s3_settings(plain)["endpoint"] == "http://localhost:9000"
+    assert "ENDPOINT 'localhost:9000', URL_STYLE 'path', USE_SSL false" in duckdb_s3_secret_sql(plain)
+    assert s3fs_options(plain)["client_kwargs"]["endpoint_url"] == "http://localhost:9000"
+    assert s3_settings({"aws_endpoint_url": "minio:9000"})["endpoint"] == "https://minio:9000"
+
+
+def test_duckdb_on_s3_builds_without_credentials(monkeypatch, tmp_path):
+    pytest.importorskip("duckdb")
+    pytest.importorskip("deltalake")
+    from lakebench.engines import DuckDB
+
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    try:
+        DuckDB(schema_or_working_directory_uri="s3://public-bucket/tpch", storage_options={"aws_region": "us-east-1"})
+    except Exception as error:  # the aws extension must be downloadable; that is environment, not this code
+        if "Secret Validation" in str(error):
+            raise
+        pytest.skip(f"DuckDB aws extension unavailable: {error}")
+
+
+def test_datafusion_effective_provider_on_s3():
+    pytest.importorskip("datafusion")
+    from lakebench.engines import DataFusion
+
+    engine = DataFusion(
+        schema_or_working_directory_uri="s3a://bucket/tpch", storage_options={"aws_region": "us-east-1"}
+    )
+    assert engine.table_provider == "arrow_dataset"
+    assert engine.configured_table_provider == "delta_table_provider"
+    assert engine.extended_engine_metadata["table_provider"] == "arrow_dataset"
+    assert engine.provider_settings()["lakebench.table_provider"] == "arrow_dataset"
+    assert engine.provider_settings()["lakebench.configured_table_provider"] == "delta_table_provider"
+
+
+def test_case_clash_leaves_previous_registration(tmp_path):
+    pytest.importorskip("datafusion")
+    import pyarrow.parquet as pq
+
+    from lakebench.engines import DataFusion
+
+    (tmp_path / "region").mkdir()
+    pq.write_table(pa.table({"r_regionkey": [1]}), tmp_path / "region" / "part.parquet")
+    engine = DataFusion(schema_or_working_directory_uri=str(tmp_path), table_format="parquet")
+    engine.register_table("region")
+    pq.write_table(pa.table({"A": [1], "a": [2]}), tmp_path / "region" / "part.parquet")
+    with pytest.raises(ValueError, match="differ only by case"):
+        engine.register_table("region")
+    assert not engine.ctx.table_exist("__lakebench_raw_region")
+
+
+def test_lowercased_metadata_tracks_reregistration(tmp_path):
+    pytest.importorskip("datafusion")
+    deltalake = pytest.importorskip("deltalake")
+    from lakebench.engines import DataFusion
+
+    deltalake.write_deltalake(str(tmp_path / "region"), pa.table({"R_REGIONKEY": [1]}))
+    engine = DataFusion(schema_or_working_directory_uri=str(tmp_path))
+    engine.register_table("region")
+    assert engine.extended_engine_metadata["column_names_lowercased"] == "region"
+    deltalake.write_deltalake(
+        str(tmp_path / "region"), pa.table({"r_regionkey": [1]}), mode="overwrite", schema_mode="overwrite"
+    )
+    engine.register_table("region")
+    assert "column_names_lowercased" not in engine.extended_engine_metadata
+    assert engine.ctx.sql("SELECT r_regionkey FROM region").to_pylist() == [{"r_regionkey": 1}]

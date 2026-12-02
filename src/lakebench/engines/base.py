@@ -13,42 +13,11 @@ import fsspec
 #: Marks an object-store filesystem that is created on first use.
 _LAZY_FS = object()
 
-#: delta-rs style storage option keys (lower-case) -> s3fs keyword arguments.
-_S3FS_KEYS = {
-    "aws_access_key_id": "key",
-    "access_key_id": "key",
-    "aws_secret_access_key": "secret",
-    "secret_access_key": "secret",
-    "aws_session_token": "token",
-    "session_token": "token",
-    "aws_token": "token",
-}
-
-
-def s3fs_options(storage_options: dict) -> dict:
-    """s3fs keyword arguments from delta-rs style storage options (s3fs names pass through)."""
-    options = dict(storage_options or {})
-    kwargs: dict = {}
-    client: dict = dict(options.pop("client_kwargs", {}) or {})
-    for name, value in options.items():
-        key = str(name).lower()
-        if key in _S3FS_KEYS:
-            kwargs[_S3FS_KEYS[key]] = value
-        elif key in ("aws_region", "region", "aws_default_region"):
-            client["region_name"] = value
-        elif key in ("aws_endpoint_url", "aws_endpoint", "endpoint_url", "endpoint"):
-            client["endpoint_url"] = value
-        elif key in ("aws_allow_http", "allow_http", "aws_s3_allow_unsafe_rename", "conditional_put"):
-            continue  # delta-rs only
-        else:
-            kwargs[name] = value  # already an s3fs argument (key, secret, anon, ...)
-    if client:
-        kwargs["client_kwargs"] = client
-    return kwargs
-
 
 def object_store_filesystem(uri: str, storage_options: dict):
     """An fsspec filesystem for an s3:// or gs:// working directory."""
+    from ._object_store import s3fs_options
+
     scheme = urlparse(uri).scheme
     try:
         if scheme in ("s3", "s3a"):
