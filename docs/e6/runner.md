@@ -94,6 +94,7 @@ SDK, connect, or read credentials, so it works in the base image (and in every e
 | `describe engines` | Engine descriptors, each with its config JSON Schema and capabilities |
 | `describe benchmarks` | Benchmark descriptors (query counts, scales, workload modes, hashes, generators) |
 | `describe generators` | Data generators: published scales, output formats, generator options, requirements |
+| `describe loaders` | Loaders (generated files to tables): output format, storage schemes, options, benchmarks |
 | `describe catalog-providers` | Catalog providers and each engine's support |
 | `describe qualification` | The qualification matrix (`lakebench.qualification/1`) |
 | `describe dataset-checks` | Dataset manifest schema and available checks |

@@ -80,6 +80,9 @@ fabric_data_warehouse = ["sqlalchemy>=2.0.0; python_version >= '3.9'", "pyodbc>=
 # Backwards-compatible alias for the extra's former name.
 fabric_warehouse = ["lakebench[fabric_data_warehouse]"]
 fabricwarehouse = ["lakebench[fabric_data_warehouse]"]
+# Engine-independent dataset loaders (`lakebench.loaders`, ADR-0004): Delta via delta-rs.
+# Same pins as the engine extras that already use deltalake.
+delta = ["deltalake==1.6.2; python_version >= '3.10'", "pyarrow>=16.0.0; python_version >= '3.10'"]
 # Configuration validation for the service-facing `lakebench_api` package (Python >= 3.10).
 api = ["jsonschema>=4.17; python_version >= '3.10'"]
 
@@ -170,6 +173,11 @@ conflicts = [
     [{ extra = "fabricwarehouse" }, { extra = "datafusion" }],
     [{ extra = "fabricwarehouse" }, { extra = "polars" }],
     [{ extra = "fabricwarehouse" }, { extra = "sail" }],
+    # The loaders' `delta` extra uses Delta 1.6.x like DuckDB/DataFusion.
+    [{ extra = "daft" }, { extra = "delta" }],
+    [{ extra = "fabric_data_warehouse" }, { extra = "delta" }],
+    [{ extra = "fabric_warehouse" }, { extra = "delta" }],
+    [{ extra = "fabricwarehouse" }, { extra = "delta" }],
 ]
 
 [tool.pytest.ini_options]

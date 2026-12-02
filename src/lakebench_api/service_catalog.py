@@ -73,6 +73,7 @@ def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, 
         describe_compatibility,
         describe_dataset_checks,
         describe_engines,
+        describe_loaders,
     )
 
     engines = [descriptor.to_dict() for descriptor in describe_engines()]
@@ -86,6 +87,7 @@ def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, 
         },
         "engines": engines,
         "benchmarks": [descriptor.to_dict() for descriptor in describe_benchmarks()],
+        "loaders": [descriptor.to_dict() for descriptor in describe_loaders()],
         "catalog_providers": [descriptor.to_dict() for descriptor in describe_catalogs()],
         "qualification": to_document(describe_compatibility()),
         "dataset_checks": describe_dataset_checks(),

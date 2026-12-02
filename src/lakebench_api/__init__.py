@@ -32,6 +32,8 @@ from .descriptors import (  # noqa: E402
     GeneratorDescriptor,
     GeneratorRequirements,
     GeneratorTool,
+    LoaderBenchmarkSupport,
+    LoaderDescriptor,
     PublishedScale,
     ScaleRange,
 )
@@ -91,6 +93,8 @@ __all__ = [
     "GeneratorDescriptor",
     "GeneratorRequirements",
     "GeneratorTool",
+    "LoaderBenchmarkSupport",
+    "LoaderDescriptor",
     "PublishedScale",
     "ScaleRange",
     "ServiceCatalogError",
@@ -103,12 +107,14 @@ __all__ = [
     "describe_dataset_checks",
     "describe_engines",
     "describe_generators",
+    "describe_loaders",
     "register_benchmark",
     "register_engine",
     "unregister_benchmark",
     "unregister_engine",
     "validate_engine_config",
     "validate_generator_options",
+    "validate_loader_options",
 ]
 
 
@@ -164,6 +170,23 @@ def validate_generator_options(
                 issues.append(ConfigIssue(name, f"applies only to output format(s): {', '.join(formats)}"))
     if issues:
         raise ConfigError(generator_id, tuple(issues), kind="generator")
+
+
+def describe_loaders() -> list[LoaderDescriptor]:
+    """Engine-independent loaders (generated files -> tables in a format), sorted by ID (ADR-0004).
+
+    Run a loader with `lakebench.loaders.load_dataset`. Describing does not import the writer.
+    """
+    from .loaders import describe_loader_specs
+
+    return describe_loader_specs()
+
+
+def validate_loader_options(loader_id: str, options: Mapping[str, Any]) -> None:
+    """Raises `ConfigError` if ``options`` do not satisfy the loader's options schema."""
+    from .loaders import validate_options
+
+    validate_options(loader_id, options)
 
 
 def describe_catalogs() -> list[CatalogDescriptor]:
