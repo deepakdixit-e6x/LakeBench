@@ -14,8 +14,8 @@ Each check reports a status per table (partial results, LB-DATA-06) and an overa
 status: ``failed`` if any table failed, else ``error`` if any table could not be
 checked, else ``passed`` if any table passed, else ``not_applicable``.
 
-Sources: ``files`` checks read a local or mounted dataset (directory listings and
-Parquet footers only). ``engine`` checks inspect what an engine session can see using
+Sources: ``files`` checks read a dataset at a local path, ``file://`` or ``s3://`` URI
+(directory listings, Parquet footers, Delta transaction logs and snapshots; never data rows). ``engine`` checks inspect what an engine session can see using
 read-only ``SELECT`` statements (``information_schema.columns`` and ``count(*)``).
 Nothing here creates, replaces or writes tables or files, and no scale is inferred
 from a path, schema or catalog name: row-count expectations use only the scale the
@@ -179,17 +179,6 @@ def _scope(benchmark_id: str, tables: Optional[Iterable[str]]) -> Tuple[List[str
 # file-level checks -------------------------------------------------------------------
 
 
-def _local_root(location: str) -> Optional[str]:
-    location = os.fspath(location)
-    if location.startswith("file://"):
-        from urllib.parse import urlparse
-        from urllib.request import url2pathname
-
-        parsed = urlparse(location)
-        return url2pathname(f"//{parsed.netloc}{parsed.path}" if parsed.netloc else parsed.path)
-    return None if "://" in location else location
-
-
 _NO_LOCATION = "no location is known for this table"
 
 
@@ -222,6 +211,8 @@ class _TableLocation:
     """Where one table lives: its display location (path or URI) and the filesystem to read it with."""
 
     display: Optional[str]
+    #: Set when the location cannot be opened (unsupported scheme, bad options, ...).
+    error: Optional[str] = None
     filesystem: Any = None
     path: Optional[str] = None
     uri: Optional[str] = None
@@ -263,10 +254,13 @@ def _table_locations(
     Local paths, ``file://`` and ``s3://`` URIs are read through ``lakebench.loaders.storage``
     with ``storage_options`` (delta-rs key names).
     """
+    from urllib.parse import urlparse
+
     from ..loaders import storage
 
     recorded = dict(table_locations or {})
     options = dict(storage_options or {})
+    filesystems: Dict[Tuple[str, str], Any] = {}  # one filesystem (and region lookup) per store
     result: Dict[str, _TableLocation] = {}
     for table in names:
         uri = recorded.get(table) or (storage.join(os.fspath(location), table) if location is not None else None)
@@ -274,9 +268,19 @@ def _table_locations(
             result[table] = _TableLocation(display=None)
             continue
         uri = os.fspath(uri)
-        filesystem, path = storage.filesystem(uri, options)
         display = storage.local_path(uri) if storage.is_local(uri) else uri
-        result[table] = _TableLocation(display, filesystem, path, uri, options)
+        try:
+            key = (storage.scheme(uri), urlparse(uri).netloc if "://" in uri else "")
+            if key in filesystems and key[0] in storage.S3_SCHEMES:
+                parsed = urlparse(uri)
+                filesystem, path = filesystems[key], f"{parsed.netloc}{parsed.path}".rstrip("/")
+            else:
+                filesystem, path = storage.filesystem(uri, options)
+                filesystems[key] = filesystem
+        except Exception as exc:  # reported per table, like an unreachable store
+            result[table] = _TableLocation(display, error=_error_text(exc), uri=uri)
+            continue
+        result[table] = _TableLocation(display, None, filesystem, path, uri, options)
     return result
 
 
@@ -304,9 +308,18 @@ def _no_native_layout(benchmark_id: str, format: str) -> Optional[str]:
     return None
 
 
-def _files_or_failure(benchmark_id: str, table: str, where: _TableLocation, data_format: str):
+def _location_error(table: str, where: _TableLocation) -> Optional[TableResult]:
+    if where.error is not None:
+        return TableResult(table, ERROR, {"reason": where.error, "location": where.display})
     if where.filesystem is None:
-        return None, TableResult(table, ERROR, {"reason": _NO_LOCATION})
+        return TableResult(table, ERROR, {"reason": _NO_LOCATION})
+    return None
+
+
+def _files_or_failure(benchmark_id: str, table: str, where: _TableLocation, data_format: str):
+    unusable = _location_error(table, where)
+    if unusable is not None:
+        return None, unusable
     try:
         if not where.exists_dir():
             return None, TableResult(table, FAILED, {"reason": "table folder is missing", "location": where.display})
@@ -331,7 +344,13 @@ def _delta_table(where: _TableLocation):
     from ..loaders import storage
 
     uri = storage.local_path(where.uri) if storage.is_local(where.uri) else where.uri
-    return DeltaTable(uri, storage_options=storage.delta_storage_options(where.uri, where.storage_options) or None)
+    options = storage.delta_storage_options(where.uri, where.storage_options)
+    region = getattr(where.filesystem, "region", None)
+    lowered = {key.lower() for key in options}
+    if region and storage.scheme(where.uri) in storage.S3_SCHEMES and not lowered & {"aws_region", "region"}:
+        # The listing resolved the bucket's region; give delta-rs the same one.
+        options["AWS_REGION"] = region
+    return DeltaTable(uri, storage_options=options or None)
 
 
 def _delta_arrow_schema(table) -> Any:
@@ -342,10 +361,29 @@ def _delta_arrow_schema(table) -> Any:
     return pa.schema(exported)
 
 
+DELETION_VECTORS_REASON = (
+    "the table enables deletion vectors, which this reader cannot apply, so file statistics may count "
+    "deleted rows; inspect the row count through an engine"
+)
+
+
+def _uses_deletion_vectors(table) -> bool:
+    protocol = table.protocol()
+    features = set(getattr(protocol, "reader_features", None) or ()) | set(
+        getattr(protocol, "writer_features", None) or ()
+    )
+    return "deletionVectors" in features
+
+
 def _delta_row_count(table) -> Tuple[int, str]:
-    """Rows in the latest snapshot: from file statistics when every file has them, else Parquet footers."""
+    """Rows in the latest snapshot: from file statistics when every file has them, else Parquet footers.
+
+    Raises `ValueError` for tables with deletion vectors (physical counts would overcount).
+    """
     import pyarrow as pa
 
+    if _uses_deletion_vectors(table):
+        raise ValueError(DELETION_VECTORS_REASON)
     actions = pa.table(table.get_add_actions(flatten=True))
     if "num_records" in actions.column_names:
         records = actions.column("num_records")
@@ -355,19 +393,26 @@ def _delta_row_count(table) -> Tuple[int, str]:
 
 
 def _delta_snapshot(table_name: str, where: _TableLocation) -> Tuple[Any, Optional[TableResult]]:
-    if where.filesystem is None:
-        return None, TableResult(table_name, ERROR, {"reason": _NO_LOCATION})
+    unusable = _location_error(table_name, where)
+    if unusable is not None:
+        return None, unusable
     try:
         import deltalake  # noqa: F401
     except ImportError:
         return None, TableResult(table_name, ERROR, {"reason": DELTA_EXTRA_REASON, "location": where.display})
+    from deltalake.exceptions import TableNotFoundError
+
     try:
         return _delta_table(where), None
-    except Exception as exc:
+    except TableNotFoundError as exc:  # the data is not there: a failed dataset
+        return None, TableResult(
+            table_name, FAILED, {"reason": f"not a Delta table: {_error_text(exc)}", "location": where.display}
+        )
+    except Exception as exc:  # access, network, region, protocol: could not be checked
         return None, TableResult(
             table_name,
-            FAILED,
-            {"reason": f"no readable Delta table: {_error_text(exc)}", "location": where.display},
+            ERROR,
+            {"reason": f"could not read the Delta table: {_error_text(exc)}", "location": where.display},
         )
 
 
@@ -436,8 +481,9 @@ def _unsupported(format: str) -> str:
 
 
 def _delta_completeness(table: str, where: _TableLocation) -> TableResult:
-    if where.filesystem is None:
-        return TableResult(table, ERROR, {"reason": _NO_LOCATION})
+    unusable = _location_error(table, where)
+    if unusable is not None:
+        return unusable
     try:
         log = where.path.rstrip("/") + "/_delta_log"
         import pyarrow.fs as pafs
@@ -651,6 +697,9 @@ def check_row_counts(
                 continue
             try:
                 observed, source = _delta_row_count(snapshot)
+            except ValueError as exc:
+                results.append(TableResult(table, ERROR, {"reason": str(exc), "location": where.display}))
+                continue
             except Exception as exc:
                 results.append(TableResult(table, ERROR, {"reason": _error_text(exc), "location": where.display}))
                 continue

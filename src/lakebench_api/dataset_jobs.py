@@ -254,6 +254,8 @@ def _validate_verify(verify: Mapping[str, Any], datagen, load) -> None:
         scale = verify.get("scale")
         if output_format not in FORMATS:
             raise DatasetJobError(f"'verify.format' must be one of: {', '.join(FORMATS)}.")
+        if output_format == "iceberg":
+            raise DatasetJobError("'verify.format' iceberg is not verifiable yet (it arrives with the Iceberg loader).")
         _object(verify.get("storage_options"), "verify.storage_options")
     levels = verify.get("levels")
     tables = verify.get("tables")
@@ -264,8 +266,10 @@ def _validate_verify(verify: Mapping[str, Any], datagen, load) -> None:
     if tables is not None:
         from lakebench.dataset._resources import table_names
 
-        if not all(isinstance(t, str) for t in tables):
-            raise DatasetJobError("'verify.tables' must be a list of table names.")
+        if load is not None and load.get("tables") is not None:
+            not_loaded = sorted(set(tables) - set(load["tables"]))
+            if not_loaded:
+                raise DatasetJobError(f"'verify.tables' names tables the load does not write: {', '.join(not_loaded)}.")
         unknown_tables = sorted(set(tables) - set(table_names(benchmark_id)))
         if unknown_tables:
             raise DatasetJobError(f"'verify.tables' names unknown {benchmark_id} tables: {', '.join(unknown_tables)}.")
@@ -423,10 +427,15 @@ def run_dataset_job(
             # The data was loaded and committed: report the leftover files, not a failed job.
             result["cleanup_error"] = f"{type(error).__name__}: {error}"
             event("cleanup", "failed", error=result["cleanup_error"])
+    if datagen is None and load is None:
+        result["kind"] = "dataset_check"
     if verify is not None and not cancelled():
         from .verification import verify_dataset
 
         request = _verify_request(job)
+        if request["scale"] is None and "loaded" in datasets:
+            # The load may take its scale from the source manifest; verify at that scale.
+            request["scale"] = datasets["loaded"].get("generation_scale")
         event("verify", "started", location=request["location"], format=request["format"])
         try:
             verification = verify_dataset(**request, storage_options=verify_storage)
@@ -438,12 +447,13 @@ def run_dataset_job(
             return result
         result["verification"] = verification
         event("verify", "completed", verification_status=verification["status"])
-    if datagen is None and load is None:
-        result["kind"] = "dataset_check"
     result["outcome"] = "cancelled" if cancelled() else "completed"
-    if result["outcome"] == "completed" and result.get("verification", {}).get("status", "passed") != "passed":
+    verified = result.get("verification", {}).get("status")
+    if result["outcome"] == "completed" and verified in ("failed", "error"):
         # The stages ran, but the dataset did not verify: exit 1, like a run with failed queries.
         result["outcome"] = "completed_with_failures"
+    elif verified == "not_verifiable":
+        result["warning"] = "no requested check applies to this dataset (status not_verifiable)"
     if cancelled():
         result["cancel_reason"] = cancellation.reason
     return result

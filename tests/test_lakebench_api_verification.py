@@ -236,3 +236,122 @@ def test_cli_exit_codes(tmp_path):
         )
     )
     assert proc.returncode == 4
+
+
+# --- review follow-ups ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "verify",
+    [
+        {"benchmark_id": "tpch", "location": "/x", "levels": 5},
+        {"benchmark_id": "tpch", "location": "/x", "tables": 5},
+        {"benchmark_id": "tpch", "location": "/x", "levels": [["a"]]},
+        {"benchmark_id": "tpch", "location": "/x", "format": "iceberg"},
+    ],
+)
+def test_malformed_verify_sections_are_invalid_jobs(verify):
+    from lakebench_api.runner import JobError, validate_job
+
+    with pytest.raises(JobError):
+        validate_job(_job(verify=verify))
+
+
+def test_verify_tables_must_be_loaded():
+    from lakebench_api.runner import JobError, validate_job
+
+    job = _job(
+        load={"benchmark_id": "tpch", "source": "/a", "target": "/b", "tables": ["region"]},
+        verify={"tables": ["nation"]},
+    )
+    with pytest.raises(JobError, match="does not write"):
+        validate_job(job)
+
+
+def test_load_only_verify_uses_the_scale_from_the_source_manifest(tmp_path):
+    pytest.importorskip("deltalake")
+    from lakebench.dataset.manifest import DatasetManifest, write_manifest
+    from lakebench_api.runner import run_job
+
+    _parquet_dataset(tmp_path / "raw")
+    raw = DatasetManifest(
+        benchmark_id="tpch", benchmark_version="3.0.1", generation_scale=1, schema_hash="h", format="parquet"
+    )
+    write_manifest(raw, str(tmp_path / "raw" / "_lakebench_manifest.json"))
+    result = run_job(
+        _job(load={"benchmark_id": "tpch", "source": str(tmp_path / "raw"), "target": str(tmp_path / "d"),
+                   "tables": ["region", "nation"]}, verify={"levels": ["row_count"]})
+    )  # fmt: skip
+    assert result["verification"]["scale"] == 1
+    rows = result["verification"]["checks"][0]["tables"]
+    assert {t["table"]: t["status"] for t in rows} == {"region": "passed", "nation": "passed"}
+
+
+def test_unreadable_delta_tables_are_errors_and_the_listing_region_is_passed_on(tmp_path, monkeypatch):
+    pytest.importorskip("deltalake")
+    import deltalake
+
+    from lakebench.dataset import checks
+
+    deltalake.write_deltalake(str(tmp_path / "region"), _region())
+
+    def denied(where):
+        raise OSError("Access Denied")
+
+    monkeypatch.setattr(checks, "_delta_table", denied)
+    result = checks.check_row_counts("tpch", str(tmp_path), 1, format="delta", tables=["region"])
+    assert result.status == "error" and "Access Denied" in result.tables[0].details["reason"]
+    monkeypatch.undo()
+
+    seen = {}
+
+    class Recorder:
+        def __init__(self, uri, storage_options=None):
+            seen["options"] = storage_options
+
+    monkeypatch.setattr(deltalake, "DeltaTable", Recorder)
+    where = checks._TableLocation("s3://b/t", None, type("FS", (), {"region": "eu-west-1"})(), "b/t", "s3://b/t", {})
+    checks._delta_table(where)
+    assert seen["options"]["AWS_REGION"] == "eu-west-1"
+
+
+def test_deletion_vector_tables_do_not_report_physical_row_counts(tmp_path):
+    deltalake = pytest.importorskip("deltalake")
+    from lakebench.dataset.checks import check_row_counts
+
+    deltalake.write_deltalake(
+        str(tmp_path / "region"), _region(), configuration={"delta.enableDeletionVectors": "true"}
+    )
+    result = check_row_counts("tpch", str(tmp_path), 1, format="delta", tables=["region"])
+    assert result.status == "error" and "deletion vectors" in result.tables[0].details["reason"]
+
+
+def test_locations_that_cannot_be_opened_are_per_table_errors(tmp_path):
+    from lakebench.dataset.checks import check_dataset_files
+
+    results = check_dataset_files("tpch", "gs://bucket/tpch", 1, tables=["region"], storage_options={"x": "y"})
+    assert [r.status for r in results] == ["error", "error", "error"]
+    assert "local and s3://" in results[0].tables[0].details["reason"]
+
+
+def test_not_verifiable_is_a_completed_job_with_a_warning(tmp_path):
+    from lakebench_api.runner import run_job
+
+    _parquet_dataset(tmp_path / "raw")
+    # Native files are untyped: a schema-only request has nothing to check.
+    result = run_job(_job(verify={"benchmark_id": "tpch", "location": str(tmp_path / "raw"), "format": "native",
+                                  "tables": ["region"], "levels": ["schema"]}))  # fmt: skip
+    assert result["verification"]["status"] == "not_verifiable"
+    assert result["outcome"] == "completed" and "not_verifiable" in result["warning"]
+
+
+def test_verify_only_failures_keep_the_dataset_check_kind(tmp_path, monkeypatch):
+    import lakebench_api.verification as verification
+    from lakebench_api.runner import run_job
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("verifier fault")
+
+    monkeypatch.setattr(verification, "verify_dataset", broken)
+    result = run_job(_job(verify={"benchmark_id": "tpch", "location": str(tmp_path)}))
+    assert result["kind"] == "dataset_check" and result["outcome"] == "failed" and result["failed_stage"] == "verify"

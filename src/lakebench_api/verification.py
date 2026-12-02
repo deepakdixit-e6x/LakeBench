@@ -42,12 +42,14 @@ def _check_request(benchmark_id, format, scale, levels, tables) -> None:
     ):
         raise VerificationError("scale must be a positive number (the scale the data was generated at).")
     if levels is not None:
-        if isinstance(levels, str) or not list(levels):
+        if not isinstance(levels, (list, tuple)) or not levels or not all(isinstance(lv, str) for lv in levels):
             raise VerificationError(f"levels must be a non-empty list of: {', '.join(LEVELS)}.")
         unknown = sorted(set(levels) - set(LEVELS))
         if unknown:
             raise VerificationError(f"Unknown levels: {', '.join(unknown)}. Known: {', '.join(LEVELS)}.")
-    if tables is not None and (isinstance(tables, str) or not list(tables)):
+    if tables is not None and (
+        not isinstance(tables, (list, tuple)) or not tables or not all(isinstance(t, str) for t in tables)
+    ):
         raise VerificationError("tables must be a non-empty list of table names.")
 
 
