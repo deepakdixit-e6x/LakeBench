@@ -1,0 +1,153 @@
+"""Service catalog document and the `describe` command (base image discovery without engine SDKs)."""
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.version_info < (3, 10), reason="lakebench_api requires Python 3.10+")
+
+SDK_ROOTS = (
+    "duckdb",
+    "datafusion",
+    "snowflake",
+    "trino",
+    "e6data_python_connector",
+    "clickhouse_connect",
+    "databricks",
+    "pyspark",
+    "polars",
+    "daft",
+)
+
+
+def _all_images(**overrides):
+    import lakebench_api as lb
+
+    images = {"base": "registry.example/lakebench-runner@sha256:" + "0" * 64}
+    for descriptor in lb.describe_engines():
+        extra = descriptor.dependencies.install_extra
+        images[extra] = f"registry.example/lakebench-runner@sha256:{extra}"
+    images.update(overrides)
+    return images
+
+
+def _cli(*args, timeout=120):
+    return subprocess.run(
+        [sys.executable, "-m", "lakebench_api", *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=dict(os.environ),
+    )
+
+
+def test_catalog_contains_every_section_and_is_deterministic():
+    import lakebench_api as lb
+    from lakebench_api.service_catalog import dumps
+
+    first = lb.build_service_catalog()
+    assert dumps(first) == dumps(lb.build_service_catalog())
+    assert first["schema"] == lb.SERVICE_CATALOG_FORMAT == "lakebench.service_catalog/1"
+    assert first["descriptor_version"] == lb.DESCRIPTOR_VERSION
+    assert [e["engine_id"] for e in first["engines"]] == [d.engine_id for d in lb.describe_engines()]
+    assert [b["benchmark_id"] for b in first["benchmarks"]] == [d.benchmark_id for d in lb.describe_benchmarks()]
+    assert len(first["catalog_providers"]) == len(lb.describe_catalogs())
+    assert first["qualification"]["format"] == lb.QUALIFICATION_FORMAT
+    assert len(first["qualification"]["cells"]) == len(lb.describe_compatibility())
+    assert first["dataset_checks"] == lb.describe_dataset_checks()
+    assert "images" not in first
+    # Every engine carries its config JSON Schema, so a non-Python service can validate configs.
+    assert all(e["config_schema"].get("$schema") for e in first["engines"])
+    # The serialized catalog round-trips through the descriptor readers.
+    for engine in json.loads(dumps(first))["engines"]:
+        assert lb.EngineDescriptor.from_dict(engine).engine_id == engine["engine_id"]
+
+
+def test_images_map_each_engine_to_the_image_for_its_extra():
+    import lakebench_api as lb
+
+    images = _all_images()
+    catalog = lb.build_service_catalog(images)
+    mapped = catalog["images"]["engines"]
+    assert set(mapped) == {d.engine_id for d in lb.describe_engines()}
+    assert catalog["images"]["base"] == images["base"]
+    # Starburst Galaxy runs in the trino image.
+    assert mapped["starburst_galaxy"] == {"extra": "trino", "image": images["trino"]}
+    assert mapped["trino"]["image"] == images["trino"]
+
+
+def test_images_must_cover_every_engine():
+    import lakebench_api as lb
+
+    images = _all_images()
+    del images["trino"]
+    with pytest.raises(lb.ServiceCatalogError, match="starburst_galaxy.*trino|trino"):
+        lb.build_service_catalog(images)
+
+
+@pytest.mark.parametrize("images", [["not", "a", "mapping"], {"duckdb": ""}, {"duckdb": 3}])
+def test_malformed_images_are_rejected(images):
+    import lakebench_api as lb
+
+    with pytest.raises(lb.ServiceCatalogError):
+        lb.build_service_catalog(images)
+
+
+def test_describe_catalog_writes_file_without_importing_engine_sdks(tmp_path):
+    images_file = tmp_path / "images.json"
+    images_file.write_text(json.dumps(_all_images()))
+    out = tmp_path / "catalog.json"
+    code = (
+        "import sys\n"
+        "from lakebench_api.describe import main\n"
+        f"rc = main(['catalog', '--images', {str(images_file)!r}, '--output', {str(out)!r}])\n"
+        f"loaded = sorted(m for m in sys.modules if m.split('.')[0] in {SDK_ROOTS!r})\n"
+        "print(rc, loaded)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "0 []"
+    catalog = json.loads(out.read_text())
+    assert catalog["schema"] == "lakebench.service_catalog/1"
+    assert catalog["images"]["engines"]["e6data"]["extra"] == "e6data"
+
+
+@pytest.mark.parametrize(
+    "what, check",
+    [
+        ("engines", lambda data: isinstance(data, list) and data[0]["engine_id"]),
+        ("benchmarks", lambda data: isinstance(data, list) and data[0]["benchmark_id"]),
+        ("catalog-providers", lambda data: isinstance(data, list) and data[0]["provider_id"]),
+        ("qualification", lambda data: data["format"] == "lakebench.qualification/1"),
+        ("dataset-checks", lambda data: "manifest_schema" in data),
+    ],
+)
+def test_describe_sections_print_json(what, check):
+    proc = _cli("describe", what)
+    assert proc.returncode == 0, proc.stderr
+    assert check(json.loads(proc.stdout))
+
+
+def test_describe_rejects_bad_input(tmp_path):
+    assert _cli("describe", "engines", "--images", "x.json").returncode == 2
+    assert _cli("describe", "nonsense").returncode == 2
+    missing = _cli("describe", "catalog", "--images", str(tmp_path / "missing.json"))
+    assert missing.returncode == 4 and "Invalid input" in missing.stderr
+    incomplete = tmp_path / "images.json"
+    incomplete.write_text(json.dumps({"duckdb": "img@sha256:1"}))
+    proc = _cli("describe", "catalog", "--images", str(incomplete))
+    assert proc.returncode == 4 and "No image for engine" in proc.stderr and proc.stdout == ""
+
+
+def test_entrypoint_dispatch_keeps_the_original_job_interface(tmp_path):
+    assert _cli("--help").returncode == 0
+    assert _cli().returncode == 2
+    assert _cli("bogus").returncode == 2
+    missing = str(tmp_path / "missing-job.json")
+    # Both forms reach the runner, which reports the unreadable job file as invalid (exit 4).
+    for args in (("run", "--job", missing), ("--job", missing)):
+        proc = _cli(*args)
+        assert proc.returncode == 4 and "Invalid job" in proc.stderr, args

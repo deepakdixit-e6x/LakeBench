@@ -1,6 +1,6 @@
 # LakeBench runner (job files, Docker)
 
-`python -m lakebench_api.runner` runs one **job file** and writes JSON Lines events plus one
+`python -m lakebench_api run` (also `python -m lakebench_api.runner`) runs one **job file** and writes JSON Lines events plus one
 result JSON. The benchmarking service starts it in a Docker container (later a Kubernetes pod);
 the runner knows nothing about either. Calling `lakebench_api.runner.run_job(job)` from a script
 gives the same workload behaviour (T-10, tested).
@@ -59,14 +59,67 @@ result whose `run` is null. Verified with `docker stop` on the DuckDB image.
 
 ## Images
 
-One image per engine extra keeps unrelated SDKs out (LB-EXT-03):
+One image per engine extra keeps unrelated SDKs out (LB-EXT-03), plus a **base** image with no
+engine extra:
 
 ```bash
 docker build -f docker/runner/Dockerfile --build-arg EXTRAS=duckdb -t lakebench-runner:duckdb .
 docker run --rm -v "$PWD/jobs:/jobs" lakebench-runner:duckdb \
-  --job /jobs/job.json --events /jobs/events.jsonl --result /jobs/result.json
+  run --job /jobs/job.json --events /jobs/events.jsonl --result /jobs/result.json
+
+docker build -f docker/runner/Dockerfile -t lakebench-runner:base .   # EXTRAS empty
+docker run --rm lakebench-runner:base describe catalog > lakebench-service-catalog.json
 ```
 
-The image installs the locked versions (`uv export --frozen`) of `api` plus the chosen extra,
-runs as a non-root user, and uses Python 3.11 by default (`--build-arg PYTHON_VERSION=...`).
-The service pins an image digest plus the LakeBench release/commit (LB-EXT-05).
+The entrypoint is `python -m lakebench_api` with two commands: `run` (a job, as above) and
+`describe` (below). `--job ...` without `run` still works, so existing invocations are unchanged.
+
+The image installs the locked versions (`uv export --locked`) of `api` plus the chosen extras
+(`EXTRAS` is space-separated; empty means none), runs as a non-root user, and uses Python 3.11 by
+default (`--build-arg PYTHON_VERSION=...`). The service pins an image digest plus the LakeBench
+release/commit (LB-EXT-05).
+
+A job for an engine whose SDK is not in the image fails with exit 5 and
+`MissingDependenciesError ... Run pip install lakebench[<extra>]`; use the image the service
+catalog names for that engine.
+
+## Discovery without engine SDKs (`describe`)
+
+`describe` prints JSON built only from the `describe_*` functions, which never import an engine
+SDK, connect, or read credentials, so it works in the base image (and in every engine image):
+
+| Command | Output |
+|---|---|
+| `describe catalog [--images FILE]` | The whole service catalog (`lakebench.service_catalog/1`) |
+| `describe engines` | Engine descriptors, each with its config JSON Schema and capabilities |
+| `describe benchmarks` | Benchmark descriptors (query counts, scales, workload modes, hashes) |
+| `describe catalog-providers` | Catalog providers and each engine's support |
+| `describe qualification` | The qualification matrix (`lakebench.qualification/1`) |
+| `describe dataset-checks` | Dataset manifest schema and available checks |
+
+`--output FILE` writes to a file instead of stdout. Exit codes: 0 written, 2 usage error, 4
+invalid `--images` file (unreadable, malformed, or missing an image for a registered engine), 5
+output could not be written.
+
+### Service catalog (`lakebench.service_catalog/1`)
+
+One deterministic JSON document per build (sorted keys, no timestamps):
+
+| Key | Content |
+|---|---|
+| `schema`, `lakebench_version`, `descriptor_version` | Format and build identity |
+| `generated_by` | Python version and the engines whose SDKs were installed where it was generated |
+| `engines`, `benchmarks`, `catalog_providers` | Descriptor lists, sorted by ID |
+| `qualification` | The qualification matrix document |
+| `dataset_checks` | Dataset manifest schema, identity fields, formats, scale modes, checks |
+| `images` | Only with `--images`: `base` and, per engine, `{"extra", "image"}` |
+
+`engines[].dependencies.installed` describes the environment that produced the document. Each
+release generates the catalog in the base image, so it is `false` for every engine there;
+`images.engines.<engine_id>.image` says which image runs the engine (Starburst Galaxy runs in the
+`trino` image).
+
+`--images` takes a JSON object mapping each engine extra, and optionally `base`, to an image
+reference, e.g. `{"base": "ghcr.io/...@sha256:...", "trino": "ghcr.io/...@sha256:..."}`. Every
+registered engine must be covered, so a release never publishes a catalog with an engine that has
+no image. In Python the same document comes from `lakebench_api.build_service_catalog(images)`.
