@@ -21,6 +21,7 @@ and loaded dataset manifests; each manifest is also written next to its data as
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import uuid
@@ -77,10 +78,18 @@ def _check_scale(spec, scale: Any) -> None:
         if scale is not None:
             raise DatasetJobError(f"'datagen.scale_factor' must be null for {spec.generator_id} (a fixed dataset).")
         return
-    if isinstance(scale, bool) or not isinstance(scale, (int, float)) or scale <= 0:
+    if not _positive_number(scale):
         raise DatasetJobError("'datagen.scale_factor' must be a positive number.")
     if spec.benchmark_id == "dbolympics" and int(scale) != scale:
         raise DatasetJobError("'datagen.scale_factor' must be a whole number for dbolympics.")
+
+
+def _positive_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
+
+
+def _output_format(spec, datagen: Mapping[str, Any]) -> str:
+    return datagen.get("output_format") or spec.default_output_format
 
 
 def validate_dataset_job(job: Mapping[str, Any]) -> None:
@@ -99,7 +108,7 @@ def validate_dataset_job(job: Mapping[str, Any]) -> None:
             raise DatasetJobError(f"Unknown datagen fields: {unknown}")
         spec = _generator_spec(datagen.get("generator_id"))
         _check_scale(spec, datagen.get("scale_factor"))
-        output_format = datagen.get("output_format", spec.default_output_format)
+        output_format = _output_format(spec, datagen)
         target = datagen.get("target")
         if not isinstance(target, str) or not target:
             raise DatasetJobError("'datagen.target' must be a local folder path.")
@@ -116,7 +125,7 @@ def validate_dataset_job(job: Mapping[str, Any]) -> None:
         if unknown:
             raise DatasetJobError(f"Unknown load fields: {unknown}")
         loader_id = load.get("loader_id", "delta_rs")
-        if loader_id not in LOADERS:
+        if not isinstance(loader_id, str) or loader_id not in LOADERS:
             raise DatasetJobError(f"'load.loader_id' must be one of: {', '.join(sorted(LOADERS))}.")
         if not isinstance(load.get("target"), str) or not load["target"]:
             raise DatasetJobError("'load.target' must be a local path or URI.")
@@ -129,9 +138,28 @@ def validate_dataset_job(job: Mapping[str, Any]) -> None:
                 raise DatasetJobError("'load.benchmark_id' differs from the generator's benchmark.")
             if load.get("source") not in (None, datagen.get("target")):
                 raise DatasetJobError("With 'datagen', 'load.source' must be omitted (it is the datagen target).")
+        benchmark_id = load.get("benchmark_id") or _generator_spec(datagen.get("generator_id")).benchmark_id
+        from lakebench.loaders import BENCHMARK_IDS
+
+        if benchmark_id not in BENCHMARK_IDS:
+            raise DatasetJobError(f"'load.benchmark_id' must be one of: {', '.join(BENCHMARK_IDS)}.")
         tables = load.get("tables")
-        if tables is not None and (not isinstance(tables, list) or not all(isinstance(t, str) for t in tables)):
-            raise DatasetJobError("'load.tables' must be a list of table names.")
+        if tables is not None:
+            from lakebench.dataset._resources import table_names
+
+            if not isinstance(tables, list) or not tables or not all(isinstance(t, str) for t in tables):
+                raise DatasetJobError("'load.tables' must be a non-empty list of table names.")
+            unknown_tables = sorted(set(tables) - set(table_names(benchmark_id)))
+            if unknown_tables:
+                raise DatasetJobError(
+                    f"'load.tables' names unknown {benchmark_id} tables: {', '.join(unknown_tables)}."
+                )
+        scale = load.get("scale")
+        if scale is not None:
+            if not _positive_number(scale):
+                raise DatasetJobError("'load.scale' must be a positive number.")
+            if datagen is not None and datagen.get("scale_factor") != scale:
+                raise DatasetJobError("'load.scale' differs from 'datagen.scale_factor'; omit it when generating.")
         if not isinstance(load.get("check_row_counts", True), bool):
             raise DatasetJobError("'load.check_row_counts' must be true or false.")
         for name in ("storage_options", "source_storage_options"):
@@ -201,6 +229,7 @@ def run_dataset_job(
     emit: Callable[[Event], None],
     cancellation: Optional[CancellationToken],
     resolve: Callable[[Any], Any],
+    progress: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Runs the dataset stages; returns the result payload (not yet scrubbed).
 
@@ -211,7 +240,24 @@ def run_dataset_job(
     from lakebench.loaders import load_dataset
 
     validate_dataset_job(job)
+    datagen = job.get("datagen")
+    load = job.get("load")
+    # Everything that can make the job invalid is checked before any data is generated.
+    source_storage = target_storage = None
+    if load is not None:
+        source_storage = resolve(load.get("source_storage_options") or {}) or None
+        target_storage = resolve(load.get("storage_options") or {}) or None
+    if job.get("cleanup_generated"):
+        from lakebench.loaders import storage
+
+        raw = storage.local_path(datagen["target"])
+        if os.path.exists(raw) and (not os.path.isdir(raw) or os.listdir(raw)):
+            raise DatasetJobError(
+                "'cleanup_generated' deletes 'datagen.target' after loading, so it must be a new or empty folder."
+            )
     run_id = job.get("run_id") or uuid.uuid4().hex
+    progress = progress if progress is not None else {}
+    progress["run_id"] = run_id
     started_at = datetime.now(timezone.utc)
     seq = {"n": 0}
 
@@ -230,6 +276,7 @@ def run_dataset_job(
 
     datasets: Dict[str, Any] = {}
     manifests: Dict[str, str] = {}
+    progress["datasets"] = datasets
     result: Dict[str, Any] = {
         "schema": "lakebench.job_result/1",
         "kind": "dataset",
@@ -242,8 +289,6 @@ def run_dataset_job(
     def cancelled() -> bool:
         return cancellation is not None and cancellation.cancelled
 
-    datagen = job.get("datagen")
-    load = job.get("load")
     generated = None
     stage = None
     try:
@@ -254,7 +299,7 @@ def run_dataset_job(
                 datagen["generator_id"],
                 target=datagen["target"],
                 scale_factor=datagen.get("scale_factor"),
-                output_format=datagen.get("output_format"),
+                output_format=datagen.get("output_format") or None,
                 options=datagen.get("options"),
             )
             generator.run()
@@ -266,8 +311,6 @@ def run_dataset_job(
             stage = "load"
             source = load.get("source") or datagen["target"]
             benchmark_id = load.get("benchmark_id") or _generator_spec(datagen["generator_id"]).benchmark_id
-            source_storage = resolve(load.get("source_storage_options") or {}) or None
-            target_storage = resolve(load.get("storage_options") or {}) or None
             if generated is None:
                 generated = _existing_manifest(source, source_storage, read_manifest)
             event("load", "started", loader_id=load.get("loader_id", "delta_rs"), target=load["target"])
@@ -287,9 +330,6 @@ def run_dataset_job(
             manifests["loaded"] = _write_manifest(loaded, load["target"], target_storage)
             datasets["loaded"] = loaded.to_dict()
             event("load", "completed", tables=len(loaded.tables), manifest_id=loaded.manifest_id)
-            if job.get("cleanup_generated"):
-                shutil.rmtree(datagen["target"])
-                event("cleanup", "completed", removed=datagen["target"])
     except (ConfigError, DatasetJobError):
         raise
     except Exception as error:
@@ -298,6 +338,17 @@ def run_dataset_job(
         result["error"] = f"{type(error).__name__}: {error}"
         event(stage or "datagen", "failed", error=result["error"])
         return result
+    if job.get("cleanup_generated") and "loaded" in datasets and not cancelled():
+        from lakebench.loaders import storage
+
+        raw = storage.local_path(datagen["target"])
+        try:
+            shutil.rmtree(raw)
+            event("cleanup", "completed", removed=raw)
+        except OSError as error:
+            # The data was loaded and committed: report the leftover files, not a failed job.
+            result["cleanup_error"] = f"{type(error).__name__}: {error}"
+            event("cleanup", "failed", error=result["cleanup_error"])
     result["outcome"] = "cancelled" if cancelled() else "completed"
     if cancelled():
         result["cancel_reason"] = cancellation.reason

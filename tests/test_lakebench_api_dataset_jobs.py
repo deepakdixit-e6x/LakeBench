@@ -96,6 +96,15 @@ def _job(**sections):
             "differs",
         ),
         (_job(engine={"id": "duckdb"}, workload={"custom_sql": {"queries": []}}, load={"target": "/y"}), "not both"),
+        (_job(load={"target": "/y", "benchmark_id": "tpch", "source": "/x", "loader_id": ["delta_rs"]}), "loader_id"),
+        (_job(datagen={"generator_id": "dbolympics", "target": "/x", "scale_factor": float("inf"), "options": {"executable": "/b"}}), "positive"),
+        (_job(load={"target": "/y", "benchmark_id": "tpch", "source": "/x", "tables": ["lineitems"]}), "unknown tpch tables"),
+        (_job(load={"target": "/y", "benchmark_id": "tpch", "source": "/x", "scale": "10"}), "load.scale"),
+        (
+            _job(datagen={"generator_id": "tpch_tpcgen", "target": "/x", "scale_factor": 100}, load={"target": "/y", "scale": 10}),
+            "differs",
+        ),
+        (_job(load={"target": "/y", "benchmark_id": "nope", "source": "/x"}), "benchmark_id"),
     ],
 )  # fmt: skip
 def test_invalid_dataset_jobs_are_rejected_before_running(job, message):
@@ -103,7 +112,97 @@ def test_invalid_dataset_jobs_are_rejected_before_running(job, message):
 
     with pytest.raises(Exception, match=message) as raised:
         validate_job(job)
-    assert isinstance(raised.value, (JobError,)) or "ConfigError" in type(raised.value).__name__
+    assert isinstance(raised.value, JobError) or "ConfigError" in type(raised.value).__name__
+
+
+def test_null_output_format_means_the_default():
+    from lakebench_api.runner import validate_job
+
+    validate_job(
+        _job(datagen={"generator_id": "tpch_tpcgen", "target": "/x", "scale_factor": 1, "output_format": None}, load={"target": "/y"})
+    )  # fmt: skip
+
+
+def test_missing_env_reference_fails_before_generating(tmp_path, fake_generator):
+    from lakebench_api.runner import JobError, run_job
+
+    job = _job(
+        datagen={"generator_id": "tpch_tpcgen", "scale_factor": 1, "target": str(tmp_path / "raw")},
+        load={"target": "s3://b/x", "storage_options": {"aws_secret_access_key": {"$env": "LB_MISSING_SECRET"}}},
+    )
+    with pytest.raises(JobError, match="LB_MISSING_SECRET"):
+        run_job(job, environ={})
+    assert fake_generator.calls == [] and not (tmp_path / "raw").exists()
+
+
+def test_cleanup_needs_a_new_or_empty_folder_and_accepts_file_uris(tmp_path, fake_generator):
+    from lakebench_api.runner import JobError, run_job
+
+    (tmp_path / "busy").mkdir()
+    (tmp_path / "busy" / "keep.txt").write_text("user data")
+    busy = _job(
+        datagen={"generator_id": "tpch_tpcgen", "scale_factor": 1, "target": str(tmp_path / "busy")},
+        load={"target": str(tmp_path / "d1"), "tables": ["region"]},
+        cleanup_generated=True,
+    )
+    with pytest.raises(JobError, match="new or empty"):
+        run_job(busy)
+    assert (tmp_path / "busy" / "keep.txt").exists() and fake_generator.calls == []
+
+    uri = _job(
+        datagen={"generator_id": "tpch_tpcgen", "scale_factor": 1, "target": (tmp_path / "raw").as_uri()},
+        load={"target": str(tmp_path / "d2"), "tables": ["region"]},
+        cleanup_generated=True,
+    )
+    result = run_job(uri)
+    assert result["outcome"] == "completed" and "cleanup_error" not in result
+    assert not (tmp_path / "raw").exists()
+
+
+def test_cleanup_failure_does_not_fail_a_loaded_dataset(tmp_path, fake_generator, monkeypatch):
+    from lakebench_api import dataset_jobs
+    from lakebench_api.runner import run_job
+
+    def refuse(path):
+        raise PermissionError("busy mount")
+
+    monkeypatch.setattr(dataset_jobs.shutil, "rmtree", refuse)
+    events = []
+    result = run_job(
+        _job(
+            datagen={"generator_id": "tpch_tpcgen", "scale_factor": 1, "target": str(tmp_path / "raw")},
+            load={"target": str(tmp_path / "d"), "tables": ["region"]},
+            cleanup_generated=True,
+        ),
+        observer=events.append,
+    )
+    assert result["outcome"] == "completed" and "busy mount" in result["cleanup_error"]
+    assert "loaded" in result["datasets"] and (events[-1].phase, events[-1].payload["status"]) == ("cleanup", "failed")
+
+
+def test_progress_records_finished_stages(tmp_path, fake_generator):
+    from lakebench_api.runner import run_job
+
+    progress = {}
+    run_job(
+        _job(run_id="p1", datagen={"generator_id": "tpch_tpcgen", "scale_factor": 1, "target": str(tmp_path / "raw")}),
+        progress=progress,
+    )
+    assert progress["run_id"] == "p1" and progress["datasets"]["generated"]["format"] == "parquet"
+
+
+def test_cli_rejects_bad_options_as_invalid_job(tmp_path):
+    bad = _job(
+        datagen={
+            "generator_id": "tpch_tpcgen",
+            "target": str(tmp_path / "raw"),
+            "scale_factor": 1,
+            "options": {"compression": "bad"},
+        }
+    )
+    proc, result = _cli(tmp_path, bad)
+    assert proc.returncode == 4 and "Invalid job" in proc.stderr and "Traceback" not in proc.stderr
+    assert result is None
 
 
 def test_generate_then_load(tmp_path, fake_generator):
@@ -233,7 +332,8 @@ def test_catalog_maps_generators_and_loaders_to_the_dataset_image():
         images[descriptor.dependencies.install_extra] = f"img@{descriptor.dependencies.install_extra}"
     catalog = lb.build_service_catalog(images)
     assert catalog["images"]["dataset"] == "img@sha256:d"
-    assert set(catalog["images"]["generators"]) == {g.generator_id for g in lb.describe_generators()}
+    runnable = {g.generator_id for g in lb.describe_generators() if not g.requirements.external_executable}
+    assert set(catalog["images"]["generators"]) == runnable and "dbolympics" not in runnable
     assert set(catalog["images"]["generators"].values()) == {"img@sha256:d"}
     assert catalog["images"]["loaders"] == {"delta_rs": "img@sha256:d"}
     del images["dataset"]

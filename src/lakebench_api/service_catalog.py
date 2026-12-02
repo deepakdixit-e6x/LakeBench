@@ -11,7 +11,7 @@ the ``lakebench-service-catalog.json`` asset, with ``images`` naming the runner 
 runs each engine, so a service can read it without Python or pulling any image.
 
 With a ``dataset`` image, ``images.generators`` and ``images.loaders`` map every generator
-and loader to it.
+(except those needing a caller-supplied executable, such as dbOlympics) and loader to it.
 
 ``engines[].dependencies.installed`` describes the environment that produced the
 document. The release document is produced in the base image, where no engine SDK is
@@ -66,11 +66,17 @@ def _engine_images(engines: list[dict[str, Any]], images: Mapping[str, Any]) -> 
 
 
 def _dataset_images(document: dict[str, Any], images: Mapping[str, Any]) -> None:
-    """Every generator and loader runs in the dataset image (one image generates and loads)."""
+    """Generators and loaders run in the dataset image (one image generates and loads)."""
     ref = images.get(DATASET_IMAGE_KEY)
     if ref is None:
         return
-    generators = sorted(g["generator_id"] for b in document["benchmarks"] for g in b.get("generators", ()))
+    # Generators needing an executable the caller supplies (dbOlympics) are not runnable there.
+    generators = sorted(
+        g["generator_id"]
+        for b in document["benchmarks"]
+        for g in b.get("generators", ())
+        if not g["requirements"]["external_executable"]
+    )
     document["images"]["generators"] = {generator_id: ref for generator_id in generators}
     document["images"]["loaders"] = {loader["loader_id"]: ref for loader in document["loaders"]}
 

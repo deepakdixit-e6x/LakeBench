@@ -85,14 +85,20 @@ bundled `tpcgen-cli` on linux/amd64, and the loader extras), which needs no engi
   (validated against `describe loaders`), `storage_options` / `source_storage_options`
   (values may be `{"$env": ...}`; resolved values are secrets and scrubbed), `tables`,
   `scale`, `check_row_counts`. Without `datagen`, also `benchmark_id` and `source`.
-- `cleanup_generated`: delete the generated files after a successful load.
+- `cleanup_generated`: delete `datagen.target` after a successful load. The folder must be new
+  or empty (checked before generating). A cleanup error is reported as `cleanup_error`; the
+  job still completes, since the data was loaded.
 
-Both sections are validated before anything runs (exit 4). The result has `kind: "dataset"`,
+Both sections, `$env` references, `load.tables` and `load.scale` are validated before
+anything runs (exit 4). The result has `kind: "dataset"`,
 `datasets.generated` / `datasets.loaded` (dataset manifests) and `manifest_locations`; each
 manifest is also written next to its data as `_lakebench_manifest.json`. A failed stage
 gives `outcome: "failed"`, `failed_stage` and `error` (exit 2). Events are
 `preparation_progress` with `phase` `datagen`/`load`/`cleanup` and `payload.status`.
-A signal stops the job at once (exit 3); a load that is interrupted commits nothing.
+A signal stops the job at once (exit 3): a running generator process is terminated, the
+result keeps the datasets that finished, and an interrupted load commits nothing.
+`images.generators` in the service catalog leaves out generators that need a caller-supplied
+executable (dbOlympics), which the dataset image does not contain.
 
 ## Images
 

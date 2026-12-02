@@ -130,6 +130,13 @@ jobs:
             docker build -f docker/runner/Dockerfile --build-arg EXTRAS="$build_extras" \
               --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
               --label org.opencontainers.image.version="${tag#v}" -t "$ref" .
+            if [ "$extra" = dataset ]; then
+              # Smoke-test before pushing, so a broken dataset image is never published.
+              work="$(mktemp -d)" && chmod 777 "$work"
+              printf '%s' '{"schema":"lakebench.job/1","datagen":{"generator_id":"tpch_tpcgen","scale_factor":0.01,"target":"/work/raw"},"load":{"target":"/work/delta"},"cleanup_generated":true}' > "$work/job.json"
+              docker run --rm -v "$work:/work" "$ref" run --job /work/job.json --result /work/result.json
+              jq -e '.outcome == "completed" and (.datasets.loaded.tables | length) == 8' "$work/result.json"
+            fi
             docker push -q "$ref"
             digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")
             echo "| \`$extra\` | \`$digest\` |" >> digests.md
@@ -140,13 +147,6 @@ jobs:
             cat digests.md
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
-      - name: Smoke-test the dataset image (generate TPC-H SF0.01, load as Delta)
-        run: |
-          dataset="$(jq -r .dataset images.json)"
-          work="$(mktemp -d)" && chmod 777 "$work"
-          printf '%s' '{"schema":"lakebench.job/1","datagen":{"generator_id":"tpch_tpcgen","scale_factor":0.01,"target":"/work/raw"},"load":{"target":"/work/delta"},"cleanup_generated":true}' > "$work/job.json"
-          docker run --rm -v "$work:/work" "$dataset" run --job /work/job.json --result /work/result.json
-          jq -e '.outcome == "completed" and (.datasets.loaded.tables | length) == 8' "$work/result.json"
       - name: Generate the service catalog with the pushed base image
         env:
           VERSION: ${{ needs.verify.outputs.version }}
