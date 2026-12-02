@@ -15,6 +15,7 @@ from functools import lru_cache
 from typing import Iterable
 
 from ..descriptors import BenchmarkDescriptor, ScaleRange
+from ._generators import generator_descriptors
 
 #: TPC data generators accept any scale factor greater than zero.
 POSITIVE_SCALE = ScaleRange(minimum=0, exclusive_minimum=True)
@@ -78,6 +79,7 @@ def describe_load_and_query(
         canonical_query_scales=tuple(getattr(benchmark_class, "QUERY_SET_SCALE_FACTORS", None) or ()),
         reference_scales=tuple(reference_scales),
         workload_modes=tuple(benchmark_class.MODE_REGISTRY),
+        generators=generator_descriptors(benchmark_id),
     )
 
 

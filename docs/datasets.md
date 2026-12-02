@@ -77,6 +77,29 @@ Three scales are kept apart:
 the existing behaviour is unchanged: fall back to SF1000 with a warning. With it, strict mode fails
 at construction and fallback mode records `query_set_scale_mode` and workload metadata.
 
+## Generators (published in `lakebench_api`)
+
+Generators are engine-independent: they write files to a local or mounted folder, and any
+engine can use the result (remote engines through registered tables, embedded engines through
+their `load` phase, e.g. into Delta). `lakebench_api.describe_generators()`,
+`BenchmarkDescriptor.generators` and `python -m lakebench_api describe generators` publish them:
+
+| Generator | Benchmark | Published scales | Output formats | Generator options | Requirements |
+|---|---|---|---|---|---|
+| `tpch_tpcgen` | TPC-H | 1, 100, 1000, 10000 | `parquet`, `native` (`.tbl`) | `target_row_group_size_mb`, `compression`, `compression_factor` (Parquet only); `table_list`, `num_threads` | bundled `tpcgen-cli` (Linux/Windows x86_64 wheels) |
+| `tpcds_tpcgen` | TPC-DS | 1, 100, 1000, 10000 | `parquet`, `native` (`.dat`) | as TPC-H; `num_threads` Parquet only | bundled `tpcgen-cli` |
+| `dbolympics` | dbOlympics | 1, 100, 1000, 10000 | `parquet` | `executable` (required), `seed`, `num_threads` | binary built from the pinned upstream commit |
+| `clickbench_download` | ClickBench | fixed dataset | `parquet` | `partitioned_files` | network |
+
+Each published scale states its query substitution scale, whether that is a fallback (TPC SF1
+and SF100 use SF1000 parameters, so selectivity does not match the data) and whether reference
+answers exist (dbOlympics: not at SF10000). The generators accept other scales
+(`generation_scales`); the published list is what a service offers.
+
+`scale_factor`, `output_format` and the target folder are generator inputs, not options.
+`validate_generator_options(generator_id, options, output_format=...)` checks options against
+the published JSON Schema and rejects options that do not apply to the output format.
+
 ## Checks and evidence levels
 
 A check never infers a scale from a path, schema or catalog name: row-count expectations use only

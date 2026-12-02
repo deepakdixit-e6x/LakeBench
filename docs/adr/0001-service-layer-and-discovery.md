@@ -367,3 +367,13 @@ registering them later needs only a spec module.
    `python -m lakebench_api describe ...` with the same data. The call direction is unchanged: the
    service reads a file or runs the image; LakeBench still has no endpoint. The catalog carries
    no timestamps, so the same build always produces the same bytes.
+10. **Data generators are described per benchmark, independent of engines**:
+    `BenchmarkDescriptor.generators` (and `describe_generators()`) lists each generator with
+    its published scales (1, 100, 1000, 10000 for TPC-H, TPC-DS and dbOlympics; ClickBench is a
+    fixed download), output formats, a JSON Schema of **generator options** (row-group size,
+    compression, threads, table list, seed, ...), which options apply to which output format,
+    requirements (bundled platforms, external executable, network) and the pinned tool.
+    `scale_factor`, `output_format` and the target folder are not generator options. Each
+    published scale states whether the query set uses its own substitution parameters (TPC
+    SF1/SF100 fall back to SF1000) and whether reference answers exist. Generators write files
+    only; engines meet the data afterwards (queries over registered tables, or a load phase).

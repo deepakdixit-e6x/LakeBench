@@ -138,6 +138,101 @@ class EngineDescriptor(_Serializable):
 
 
 @dataclass(frozen=True)
+class PublishedScale(_Serializable):
+    """A scale factor offered for generation, with what the query set does at that scale."""
+
+    scale_factor: int
+    #: Scale whose query substitution parameters are used; None when queries have no
+    #: scale-dependent parameters (dbOlympics).
+    query_scale: int | None
+    #: True when ``query_scale`` differs from ``scale_factor`` (TPC SF1/SF100 use SF1000
+    #: substitutions, so query selectivity does not match the data).
+    query_fallback: bool
+    #: Pinned reference answers exist at this scale (dbOlympics validation).
+    reference_answers: bool
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> PublishedScale:
+        return cls(**_known(cls, data))
+
+
+@dataclass(frozen=True)
+class GeneratorTool(_Serializable):
+    """The program that produces the data, as pinned by this build."""
+
+    name: str
+    source: str
+    #: Source revision the build pins (or the upstream commit to build from).
+    source_revision: str | None = None
+    #: Version reported by the bundled binary; None when it is not bundled in this install.
+    version: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> GeneratorTool:
+        return cls(**_known(cls, data))
+
+
+@dataclass(frozen=True)
+class GeneratorRequirements(_Serializable):
+    """What the runner environment needs to run the generator."""
+
+    #: Platforms whose LakeBench wheels bundle the generator binary; empty when not bundled.
+    bundled_platforms: tuple[str, ...] = ()
+    #: Whether this installation contains the bundled binary (install-dependent, like
+    #: ``EngineDescriptor.dependencies.installed``).
+    bundled_here: bool = False
+    #: The caller supplies a generator executable (``executable`` option).
+    external_executable: bool = False
+    #: The generator downloads data over the network.
+    network: bool = False
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> GeneratorRequirements:
+        values = _known(cls, data)
+        values["bundled_platforms"] = tuple(values.get("bundled_platforms", ()))
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class GeneratorDescriptor(_Serializable):
+    """A benchmark's data generator. Engine-independent: it writes files to a folder.
+
+    Engines only meet the data later: remote engines query tables registered over it,
+    and engines with ``supports_load`` load it into their own tables (e.g. Delta).
+    """
+
+    generator_id: str
+    display_name: str
+    #: "generated" (scale-dependent synthetic data) or "fixed_download" (one fixed dataset).
+    kind: Literal["generated", "fixed_download"]
+    generator_class_path: str
+    #: Scale factors offered for generation (empty for fixed datasets).
+    published_scales: tuple[PublishedScale, ...]
+    output_formats: tuple[str, ...]
+    default_output_format: str
+    #: Where output goes: a local or mounted folder (no object-store URIs).
+    target: Literal["local_or_mounted_path"]
+    #: JSON Schema of the generator options (row-group size, compression, threads, ...).
+    #: ``scale_factor``, ``output_format`` and the target folder are not options.
+    options_schema: dict[str, Any] = field(hash=False)
+    #: Options that apply only to some output formats, e.g. {"compression": ["parquet"]}.
+    option_formats: dict[str, tuple[str, ...]] = field(hash=False)
+    requirements: GeneratorRequirements
+    tool: GeneratorTool | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> GeneratorDescriptor:
+        values = _known(cls, data)
+        values["published_scales"] = tuple(PublishedScale.from_dict(item) for item in values["published_scales"])
+        values["output_formats"] = tuple(values["output_formats"])
+        values["option_formats"] = {key: tuple(item) for key, item in values.get("option_formats", {}).items()}
+        values["requirements"] = GeneratorRequirements.from_dict(values["requirements"])
+        if values.get("tool") is not None:
+            values["tool"] = GeneratorTool.from_dict(values["tool"])
+        return cls(**values)
+
+
+@dataclass(frozen=True)
 class BenchmarkDescriptor(_Serializable):
     benchmark_id: str
     display_name: str
@@ -157,6 +252,9 @@ class BenchmarkDescriptor(_Serializable):
     canonical_query_scales: tuple[int, ...]
     reference_scales: tuple[int, ...]
     workload_modes: tuple[str, ...]
+    #: Data generators for the benchmark, engine-independent. Added compatibly in
+    #: descriptor version 1: absent in older descriptors.
+    generators: tuple[GeneratorDescriptor, ...] = ()
     descriptor_version: int = DESCRIPTOR_VERSION
 
     @classmethod
@@ -167,4 +265,5 @@ class BenchmarkDescriptor(_Serializable):
             values[name] = tuple(values[name])
         if values.get("generation_scales") is not None:
             values["generation_scales"] = ScaleRange.from_dict(values["generation_scales"])
+        values["generators"] = tuple(GeneratorDescriptor.from_dict(item) for item in values.get("generators", ()))
         return cls(**values)

@@ -54,6 +54,7 @@ class ConfigField:
     secret: bool = False
     description: str = ""
     minimum: float | None = None
+    maximum: float | None = None
     #: Exclusive lower bound ("exclusiveMinimum"), e.g. for timeouts that must be > 0.
     exclusive_minimum: float | None = None
     #: Exclusive upper bound ("exclusiveMaximum"), e.g. for fractions that must be < 1.
@@ -68,6 +69,8 @@ class ConfigField:
     forbidden_keys_ignore_case: bool = False
     #: For "object" fields: JSON types every value must have, e.g. ("string", "number").
     value_types: tuple[str, ...] = ()
+    #: For "array" fields: allowed string items (published as ``items.enum``; items unique).
+    item_enum: tuple[str, ...] | None = None
 
     def __post_init__(self):
         if self.name in (AUTH_FIELD, AUTH_METHOD_FIELD):
@@ -85,6 +88,8 @@ class ConfigField:
             schema["enum"] = list(self.enum)
         if self.minimum is not None:
             schema["minimum"] = self.minimum
+        if self.maximum is not None:
+            schema["maximum"] = self.maximum
         if self.exclusive_minimum is not None:
             schema["exclusiveMinimum"] = self.exclusive_minimum
         if self.exclusive_maximum is not None:
@@ -103,6 +108,10 @@ class ConfigField:
             schema["propertyNames"] = {"not": {"enum": list(self.forbidden_keys)}}
         if self.value_types:
             schema["additionalProperties"] = {"type": list(self.value_types)}
+        if self.item_enum is not None:
+            schema["items"] = {"type": "string", "enum": list(self.item_enum)}
+            schema["uniqueItems"] = True
+            schema["minItems"] = 1
         if self.secret:
             schema["writeOnly"] = True
             schema["x-lakebench-secret"] = True
@@ -193,7 +202,7 @@ class ConfigSchema:
                 resolved[f.name] = f.default
         return resolved
 
-    def validate(self, config: Mapping[str, Any], *, engine_id: str, schema_id: str) -> None:
+    def validate(self, config: Mapping[str, Any], *, engine_id: str, schema_id: str, kind: str = "engine") -> None:
         """Raises `ConfigError` listing every problem; messages never include submitted values."""
         from lakebench.engines.base import MissingDependenciesError
 
@@ -206,7 +215,7 @@ class ConfigSchema:
             ) from exc
 
         if not isinstance(config, Mapping):
-            raise ConfigError(engine_id, (ConfigIssue("", "configuration must be a mapping"),))
+            raise ConfigError(engine_id, (ConfigIssue("", "configuration must be a mapping"),), kind=kind)
         schema = self.to_json_schema(schema_id)
         validator = _strict_validator_class(jsonschema)(schema)
         issues: list[ConfigIssue] = []
@@ -217,7 +226,7 @@ class ConfigSchema:
             for check in self.cross_field_checks:
                 issues.extend(check(resolved))
         if issues:
-            raise ConfigError(engine_id, tuple(sorted(set(issues), key=lambda i: (i.path, i.message))))
+            raise ConfigError(engine_id, tuple(sorted(set(issues), key=lambda i: (i.path, i.message))), kind=kind)
 
 
 def _strict_validator_class(jsonschema):
