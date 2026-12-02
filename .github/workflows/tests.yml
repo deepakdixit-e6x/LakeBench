@@ -62,7 +62,7 @@ jobs:
         if: matrix.python-version != '3.8' && matrix.python-version != '3.9'
         run: |
           uv sync --group dev --extra delta
-          uv run pytest tests/test_loaders.py tests/test_lakebench_api_loaders.py tests/test_lakebench_api_dataset_jobs.py -v --tb=short -rs
+          uv run pytest tests/test_loaders.py tests/test_lakebench_api_loaders.py tests/test_lakebench_api_dataset_jobs.py tests/test_lakebench_api_verification.py tests/test_dataset_checks.py -v --tb=short -rs
           if uv run pytest tests/test_loaders.py -q -rs | grep -q SKIPPED; then
             echo "::error::Loader tests were skipped although the delta extra is installed"; exit 1
           fi

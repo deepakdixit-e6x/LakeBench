@@ -89,3 +89,30 @@ def test_local_to_s3_and_s3_to_s3(tmp_path, s3):
     assert manifest.tables[0].row_count == 5
     table = deltalake.DeltaTable(f"s3://{bucket}/delta_b/region", storage_options=delta_options)
     assert sorted(table.to_pyarrow_table().column("r_name").to_pylist()) == list("abcde")
+
+
+def test_verify_parquet_and_delta_on_s3(tmp_path, s3):
+    import lakebench_api as lb
+    from lakebench.loaders import load_dataset
+
+    bucket, options, fs = s3
+    _raw_tpch(fs, f"{bucket}/raw")
+    # The fixture's tables have only a few canonical columns, so schema is checked in unit tests.
+    levels = ["completeness", "row_count"]
+    parquet = lb.verify_dataset(
+        "tpch", f"s3://{bucket}/raw", scale=1, tables=["region", "nation"], levels=levels, storage_options=options
+    )
+    assert parquet["status"] == "passed", parquet
+    load_dataset(
+        "tpch", f"s3://{bucket}/raw", f"s3://{bucket}/delta", tables=["region", "nation"],
+        source_storage_options=options, target_storage_options=options,
+    )  # fmt: skip
+    delta = lb.verify_dataset(
+        "tpch", f"s3://{bucket}/delta", format="delta", scale=1, tables=["region", "nation"],
+        levels=levels, storage_options=options,
+    )  # fmt: skip
+    assert delta["status"] == "passed", delta
+    missing = lb.verify_dataset(
+        "tpch", f"s3://{bucket}/nothing", format="delta", tables=["region"], storage_options=options
+    )
+    assert missing["status"] == "failed"

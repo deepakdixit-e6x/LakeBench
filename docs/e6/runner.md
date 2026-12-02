@@ -100,6 +100,28 @@ result keeps the datasets that finished, and an interrupted load commits nothing
 `images.generators` in the service catalog leaves out generators that need a caller-supplied
 executable (dbOlympics), which the dataset image does not contain.
 
+### Verify (dataset checks, no engine)
+
+A `verify` section checks a dataset at a location, alone or after a load:
+
+```json
+{"schema": "lakebench.job/1",
+ "verify": {"benchmark_id": "tpch", "location": "s3://bucket/tpch_sf100_delta", "format": "delta",
+            "scale": 100, "levels": ["completeness", "schema", "row_count"],
+            "storage_options": {"aws_access_key_id": {"$env": "AWS_ACCESS_KEY_ID"}, "aws_region": "us-east-1"}}}
+```
+
+- Alone: `benchmark_id`, `location` (local path or `s3://`) and `format` (`parquet`, `native`,
+  `delta`; `iceberg` reports `not_verifiable` until the Iceberg loader exists). `scale` is the
+  generation scale; row counts are compared with the benchmark's counts at that scale.
+  `tables` and `levels` narrow the checks.
+- After `load` (`"verify": {}`): checks the loaded Delta tables at `load.target` with the load's
+  storage options and scale; only `tables` and `levels` may be set.
+- The result carries `verification` (`lakebench.dataset_check/1`: per check and per table) and
+  `kind: "dataset_check"` for a verify-only job. A dataset that does not verify gives
+  `outcome: "completed_with_failures"` (exit 1); events are `preparation_progress` with phase
+  `verify`. The same checks are available as `lakebench_api.verify_dataset(...)`.
+
 ## Images
 
 One image per engine extra keeps unrelated SDKs out (LB-EXT-03), plus a **base** image with no

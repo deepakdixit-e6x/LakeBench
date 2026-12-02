@@ -365,6 +365,7 @@ def main(
             load = job.get("load") or {}
             resolve_env_refs(load.get("storage_options") or {}, environ, secrets)
             resolve_env_refs(load.get("source_storage_options") or {}, environ, secrets)
+            resolve_env_refs((job.get("verify") or {}).get("storage_options") or {}, environ, secrets)
         observer = _JsonLinesObserver(args.events, secrets)
     except (OSError, json.JSONDecodeError, JobError, ConfigError) as error:
         print(f"Invalid job: {error}", file=sys.stderr)

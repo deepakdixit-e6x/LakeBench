@@ -14,8 +14,8 @@ Each check reports a status per table (partial results, LB-DATA-06) and an overa
 status: ``failed`` if any table failed, else ``error`` if any table could not be
 checked, else ``passed`` if any table passed, else ``not_applicable``.
 
-Sources: ``files`` checks read a local or mounted dataset (directory listings and
-Parquet footers only). ``engine`` checks inspect what an engine session can see using
+Sources: ``files`` checks read a dataset at a local path, ``file://`` or ``s3://`` URI
+(directory listings, Parquet footers, Delta transaction logs and snapshots; never data rows). ``engine`` checks inspect what an engine session can see using
 read-only ``SELECT`` statements (``information_schema.columns`` and ``count(*)``).
 Nothing here creates, replaces or writes tables or files, and no scale is inferred
 from a path, schema or catalog name: row-count expectations use only the scale the
@@ -179,29 +179,23 @@ def _scope(benchmark_id: str, tables: Optional[Iterable[str]]) -> Tuple[List[str
 # file-level checks -------------------------------------------------------------------
 
 
-def _local_root(location: str) -> Optional[str]:
-    location = os.fspath(location)
-    if location.startswith("file://"):
-        from urllib.parse import urlparse
-        from urllib.request import url2pathname
-
-        parsed = urlparse(location)
-        return url2pathname(f"//{parsed.netloc}{parsed.path}" if parsed.netloc else parsed.path)
-    return None if "://" in location else location
+_NO_LOCATION = "no location is known for this table"
 
 
-_REMOTE_REASON = "file checks need a local or mounted path; inspect the tables through an engine instead"
+def _matcher(benchmark_id: str, data_format: str):
+    if data_format == "parquet":
+        return lambda name: name.endswith(".parquet")
+    if data_format == "native" and benchmark_id in _NATIVE_SUFFIXES:
+        suffix = _NATIVE_SUFFIXES[benchmark_id]
+        # TPC-H parallel dbgen output is named <table>.tbl.<step>.
+        return lambda name: name.endswith(suffix) or (suffix + ".") in name
+    return None
 
 
 def table_data_files(benchmark_id: str, table_dir: str, data_format: str) -> List[str]:
-    """Data files of one table folder (hidden and ``_``-prefixed entries skipped), sorted."""
-    if data_format == "parquet":
-        matches = lambda name: name.endswith(".parquet")  # noqa: E731
-    elif data_format == "native" and benchmark_id in _NATIVE_SUFFIXES:
-        suffix = _NATIVE_SUFFIXES[benchmark_id]
-        # TPC-H parallel dbgen output is named <table>.tbl.<step>.
-        matches = lambda name: name.endswith(suffix) or (suffix + ".") in name  # noqa: E731
-    else:
+    """Data files of one local table folder (hidden and ``_``-prefixed entries skipped), sorted."""
+    matches = _matcher(benchmark_id, data_format)
+    if matches is None:
         return []
     found = []
     for directory, subdirectories, files in os.walk(table_dir):
@@ -212,19 +206,82 @@ def table_data_files(benchmark_id: str, table_dir: str, data_format: str) -> Lis
     return sorted(found)
 
 
-def _table_dirs(
-    location: Optional[str], names: Sequence[str], table_locations: Optional[Mapping[str, str]]
-) -> Dict[str, Optional[str]]:
-    """Local folder per table: its recorded location if given, else ``<location>/<table>``; ``None`` if remote."""
+@dataclass(frozen=True)
+class _TableLocation:
+    """Where one table lives: its display location (path or URI) and the filesystem to read it with."""
+
+    display: Optional[str]
+    #: Set when the location cannot be opened (unsupported scheme, bad options, ...).
+    error: Optional[str] = None
+    filesystem: Any = None
+    path: Optional[str] = None
+    uri: Optional[str] = None
+    storage_options: Mapping[str, Any] = field(default_factory=dict)
+
+    def exists_dir(self) -> bool:
+        import pyarrow.fs as pafs
+
+        return self.filesystem.get_file_info(self.path).type == pafs.FileType.Directory
+
+    def list(self, matches) -> List[str]:
+        """Matching files under the table folder (recursive, hidden/``_`` entries skipped), sorted."""
+        import pyarrow.fs as pafs
+
+        base = self.path.rstrip("/")
+        found = []
+        for entry in self.filesystem.get_file_info(pafs.FileSelector(base, recursive=True)):
+            if entry.type != pafs.FileType.File:
+                continue
+            relative = entry.path[len(base) :].lstrip("/")
+            parts = relative.split("/")
+            if any(part.startswith((".", "_")) for part in parts) or not matches(parts[-1]):
+                continue
+            found.append(entry.path)
+        return sorted(found)
+
+    def relative(self, path: str) -> str:
+        return path[len(self.path.rstrip("/")) :].lstrip("/")
+
+
+def _table_locations(
+    location: Optional[str],
+    names: Sequence[str],
+    table_locations: Optional[Mapping[str, str]],
+    storage_options: Optional[Mapping[str, Any]],
+) -> Dict[str, _TableLocation]:
+    """Each table's location: ``table_locations[table]`` if given, else ``<location>/<table>``.
+
+    Local paths, ``file://`` and ``s3://`` URIs are read through ``lakebench.loaders.storage``
+    with ``storage_options`` (delta-rs key names).
+    """
+    from urllib.parse import urlparse
+
+    from ..loaders import storage
+
     recorded = dict(table_locations or {})
-    root = _local_root(location) if location is not None else None
-    dirs: Dict[str, Optional[str]] = {}
+    options = dict(storage_options or {})
+    filesystems: Dict[Tuple[str, str], Any] = {}  # one filesystem (and region lookup) per store
+    result: Dict[str, _TableLocation] = {}
     for table in names:
-        if recorded.get(table):
-            dirs[table] = _local_root(recorded[table])
-        else:
-            dirs[table] = os.path.join(root, table) if root is not None else None
-    return dirs
+        uri = recorded.get(table) or (storage.join(os.fspath(location), table) if location is not None else None)
+        if uri is None:
+            result[table] = _TableLocation(display=None)
+            continue
+        uri = os.fspath(uri)
+        display = storage.local_path(uri) if storage.is_local(uri) else uri
+        try:
+            key = (storage.scheme(uri), urlparse(uri).netloc if "://" in uri else "")
+            if key in filesystems and key[0] in storage.S3_SCHEMES:
+                parsed = urlparse(uri)
+                filesystem, path = filesystems[key], f"{parsed.netloc}{parsed.path}".rstrip("/")
+            else:
+                filesystem, path = storage.filesystem(uri, options)
+                filesystems[key] = filesystem
+        except Exception as exc:  # reported per table, like an unreachable store
+            result[table] = _TableLocation(display, error=_error_text(exc), uri=uri)
+            continue
+        result[table] = _TableLocation(display, None, filesystem, path, uri, options)
+    return result
 
 
 def _file_details(
@@ -251,15 +308,112 @@ def _no_native_layout(benchmark_id: str, format: str) -> Optional[str]:
     return None
 
 
-def _files_or_failure(benchmark_id: str, table: str, table_dir: Optional[str], data_format: str):
-    if table_dir is None:
-        return None, TableResult(table, ERROR, {"reason": _REMOTE_REASON})
-    if not os.path.isdir(table_dir):
-        return None, TableResult(table, FAILED, {"reason": "table folder is missing", "location": table_dir})
-    files = table_data_files(benchmark_id, table_dir, data_format)
+def _location_error(table: str, where: _TableLocation) -> Optional[TableResult]:
+    if where.error is not None:
+        return TableResult(table, ERROR, {"reason": where.error, "location": where.display})
+    if where.filesystem is None:
+        return TableResult(table, ERROR, {"reason": _NO_LOCATION})
+    return None
+
+
+def _files_or_failure(benchmark_id: str, table: str, where: _TableLocation, data_format: str):
+    unusable = _location_error(table, where)
+    if unusable is not None:
+        return None, unusable
+    try:
+        if not where.exists_dir():
+            return None, TableResult(table, FAILED, {"reason": "table folder is missing", "location": where.display})
+        files = where.list(_matcher(benchmark_id, data_format))
+    except Exception as exc:  # unreachable store, denied, ...: not checked, not passed
+        return None, TableResult(table, ERROR, {"reason": _error_text(exc), "location": where.display})
     if not files:
-        return None, TableResult(table, FAILED, {"reason": f"no {data_format} data files", "location": table_dir})
+        return None, TableResult(table, FAILED, {"reason": f"no {data_format} data files", "location": where.display})
     return files, None
+
+
+# Delta: the transaction log and the latest snapshot -----------------------------------
+
+
+DELTA_EXTRA_REASON = "Delta checks need the deltalake package (pip install lakebench[delta])"
+
+
+def _delta_table(where: _TableLocation):
+    """The table's latest Delta snapshot, read through delta-rs with the table's storage options."""
+    from deltalake import DeltaTable
+
+    from ..loaders import storage
+
+    uri = storage.local_path(where.uri) if storage.is_local(where.uri) else where.uri
+    options = storage.delta_storage_options(where.uri, where.storage_options)
+    region = getattr(where.filesystem, "region", None)
+    lowered = {key.lower() for key in options}
+    if region and storage.scheme(where.uri) in storage.S3_SCHEMES and not lowered & {"aws_region", "region"}:
+        # The listing resolved the bucket's region; give delta-rs the same one.
+        options["AWS_REGION"] = region
+    return DeltaTable(uri, storage_options=options or None)
+
+
+def _delta_arrow_schema(table) -> Any:
+    schema = table.schema()
+    import pyarrow as pa
+
+    exported = schema.to_arrow() if hasattr(schema, "to_arrow") else schema.to_pyarrow()
+    return pa.schema(exported)
+
+
+DELETION_VECTORS_REASON = (
+    "the table enables deletion vectors, which this reader cannot apply, so file statistics may count "
+    "deleted rows; inspect the row count through an engine"
+)
+
+
+def _uses_deletion_vectors(table) -> bool:
+    protocol = table.protocol()
+    features = set(getattr(protocol, "reader_features", None) or ()) | set(
+        getattr(protocol, "writer_features", None) or ()
+    )
+    return "deletionVectors" in features
+
+
+def _delta_row_count(table) -> Tuple[int, str]:
+    """Rows in the latest snapshot: from file statistics when every file has them, else Parquet footers.
+
+    Raises `ValueError` for tables with deletion vectors (physical counts would overcount).
+    """
+    import pyarrow as pa
+
+    if _uses_deletion_vectors(table):
+        raise ValueError(DELETION_VECTORS_REASON)
+    actions = pa.table(table.get_add_actions(flatten=True))
+    if "num_records" in actions.column_names:
+        records = actions.column("num_records")
+        if records.null_count == 0:
+            return int(sum(records.to_pylist())), "delta_file_statistics"
+    return int(table.to_pyarrow_dataset().count_rows()), "parquet_footers"
+
+
+def _delta_snapshot(table_name: str, where: _TableLocation) -> Tuple[Any, Optional[TableResult]]:
+    unusable = _location_error(table_name, where)
+    if unusable is not None:
+        return None, unusable
+    try:
+        import deltalake  # noqa: F401
+    except ImportError:
+        return None, TableResult(table_name, ERROR, {"reason": DELTA_EXTRA_REASON, "location": where.display})
+    from deltalake.exceptions import TableNotFoundError
+
+    try:
+        return _delta_table(where), None
+    except TableNotFoundError as exc:  # the data is not there: a failed dataset
+        return None, TableResult(
+            table_name, FAILED, {"reason": f"not a Delta table: {_error_text(exc)}", "location": where.display}
+        )
+    except Exception as exc:  # access, network, region, protocol: could not be checked
+        return None, TableResult(
+            table_name,
+            ERROR,
+            {"reason": f"could not read the Delta table: {_error_text(exc)}", "location": where.display},
+        )
 
 
 def check_completeness(
@@ -269,46 +423,41 @@ def check_completeness(
     format: str = "parquet",
     tables: Optional[Iterable[str]] = None,
     table_locations: Optional[Mapping[str, str]] = None,
+    storage_options: Optional[Mapping[str, Any]] = None,
 ) -> CheckResult:
     """
     Every required table has data in its folder; dbOlympics has each period exactly once.
 
     A table's folder is ``table_locations[table]`` when given (e.g. a manifest's
-    ``TableEntry.location``), otherwise ``<location>/<table>``.
+    ``TableEntry.location``), otherwise ``<location>/<table>``. Locations may be local paths
+    or ``s3://`` URIs (``storage_options``). For Delta, the table's transaction log must
+    have commits and its latest snapshot must be readable.
     """
     names, scope = _scope(benchmark_id, tables)
-    method = "directory_listing"
+    method = "delta_log" if format == "delta" else "directory_listing"
     details = _file_details(benchmark_id, format, location, scope, table_locations)
     no_layout = _no_native_layout(benchmark_id, format)
     if no_layout:
         return _whole_check(
             "files.completeness", COMPLETENESS, FILES, method, names, NOT_APPLICABLE, no_layout, **details
         )
-    dirs = _table_dirs(location, names, table_locations)
+    if format not in ("parquet", "native", "delta"):
+        return _whole_check(
+            "files.completeness", COMPLETENESS, FILES, method, names, NOT_APPLICABLE, _unsupported(format), **details
+        )
+    wheres = _table_locations(location, names, table_locations, storage_options)
     results = []
     for table in names:
-        table_dir = dirs[table]
+        where = wheres[table]
         if format == "delta":
-            if table_dir is None:
-                results.append(TableResult(table, ERROR, {"reason": _REMOTE_REASON}))
-                continue
-            log = os.path.join(table_dir, "_delta_log")
-            commits = sorted(n for n in os.listdir(log) if n.endswith(".json")) if os.path.isdir(log) else []
-            status = PASSED if commits else FAILED
-            info = {"location": table_dir, "delta_log_commits": len(commits)}
-            if not commits:
-                info["reason"] = "no Delta transaction log"
-            results.append(TableResult(table, status, info))
+            results.append(_delta_completeness(table, where))
             continue
-        if format not in ("parquet", "native"):
-            results.append(TableResult(table, NOT_APPLICABLE, {"reason": f"no file layout defined for {format}"}))
-            continue
-        files, failure = _files_or_failure(benchmark_id, table, table_dir, format)
+        files, failure = _files_or_failure(benchmark_id, table, where, format)
         if failure is not None:
             results.append(failure)
             continue
-        relative = [os.path.relpath(path, table_dir).replace(os.sep, "/") for path in files]
-        info: Dict[str, Any] = {"location": table_dir, "file_count": len(files)}
+        relative = [where.relative(path) for path in files]
+        info: Dict[str, Any] = {"location": where.display, "file_count": len(files)}
         if benchmark_id == "dbolympics" and format == "parquet":
             expected = [f"{period}.parquet" for period in DBOLYMPICS_PERIODS]
             missing = [period for period, name in zip(DBOLYMPICS_PERIODS, expected) if name not in relative]
@@ -323,6 +472,42 @@ def check_completeness(
     if benchmark_id == "dbolympics":
         details["periods"] = list(DBOLYMPICS_PERIODS)
     return _result("files.completeness", COMPLETENESS, FILES, method, results, details)
+
+
+def _unsupported(format: str) -> str:
+    if format == "iceberg":
+        return "Iceberg datasets are verified once the Iceberg loader exists; inspect through an engine"
+    return f"no file layout defined for {format}; inspect through an engine"
+
+
+def _delta_completeness(table: str, where: _TableLocation) -> TableResult:
+    unusable = _location_error(table, where)
+    if unusable is not None:
+        return unusable
+    try:
+        log = where.path.rstrip("/") + "/_delta_log"
+        import pyarrow.fs as pafs
+
+        entries = where.filesystem.get_file_info(pafs.FileSelector(log, allow_not_found=True))
+        commits = sorted(e.base_name for e in entries if e.base_name.endswith(".json") and e.base_name[:1].isdigit())
+        checkpoints = [e.base_name for e in entries if ".checkpoint." in e.base_name]
+    except Exception as exc:
+        return TableResult(table, ERROR, {"reason": _error_text(exc), "location": where.display})
+    info: Dict[str, Any] = {"location": where.display, "delta_log_commits": len(commits)}
+    if checkpoints:
+        info["delta_log_checkpoints"] = len(checkpoints)
+    if not commits and not checkpoints:
+        info["reason"] = "no Delta transaction log"
+        return TableResult(table, FAILED, info)
+    snapshot, failure = _delta_snapshot(table, where)
+    if failure is not None:
+        return TableResult(table, failure.status, dict(info, **failure.details))
+    info["version"] = int(snapshot.version())
+    try:
+        info["data_files"] = len(snapshot.file_uris())
+    except Exception:  # file listing is informative only
+        pass
+    return TableResult(table, PASSED, info)
 
 
 def _compare_columns(
@@ -357,6 +542,20 @@ def _schema_status(outcome: Mapping[str, Any]) -> str:
     return FAILED if any(outcome.get(k) for k in ("missing_columns", "extra_columns", "type_mismatches")) else PASSED
 
 
+def _read_parquet_schema(where: _TableLocation, path: str):
+    import pyarrow.parquet as pq
+
+    with where.filesystem.open_input_file(path) as handle:
+        return pq.ParquetFile(handle).schema_arrow
+
+
+def _parquet_rows(where: _TableLocation, path: str) -> int:
+    import pyarrow.parquet as pq
+
+    with where.filesystem.open_input_file(path) as handle:
+        return pq.ParquetFile(handle).metadata.num_rows
+
+
 def check_schema(
     benchmark_id: str,
     location: Optional[str],
@@ -365,35 +564,56 @@ def check_schema(
     tables: Optional[Iterable[str]] = None,
     compare_types: Optional[bool] = None,
     table_locations: Optional[Mapping[str, str]] = None,
+    storage_options: Optional[Mapping[str, Any]] = None,
 ) -> CheckResult:
-    """Each table's Parquet files have exactly the canonical columns with compatible types (footers only)."""
+    """Each table has exactly the canonical columns with compatible types.
+
+    Parquet: every file's footer (files must agree). Delta: the latest snapshot's schema.
+    """
     names, scope = _scope(benchmark_id, tables)
     if compare_types is None:
-        compare_types = benchmark_id not in _FILE_TYPES_NOT_CANONICAL
-    method = "parquet_footer"
+        # Delta tables written by LakeBench's loaders carry canonical types (ClickBench included).
+        compare_types = format == "delta" or benchmark_id not in _FILE_TYPES_NOT_CANONICAL
+    method = "delta_snapshot_schema" if format == "delta" else "parquet_footer"
     details = _file_details(benchmark_id, format, location, scope, table_locations)
     details["types_compared"] = compare_types
-    if format != "parquet":
+    if format not in ("parquet", "delta"):
         reason = _no_native_layout(benchmark_id, format) or (
             "native text files are untyped; the schema is applied on load"
             if format == "native"
-            else f"file-level schema inspection is not implemented for {format}; inspect through an engine"
+            else _unsupported(format)
         )
         return _whole_check("files.schema", SCHEMA, FILES, method, names, NOT_APPLICABLE, reason, **details)
-    import pyarrow.parquet as pq
-
-    dirs = _table_dirs(location, names, table_locations)
+    wheres = _table_locations(location, names, table_locations, storage_options)
     schemas = expected_schema(benchmark_id)
     results = []
     for table in names:
-        table_dir = dirs[table]
-        files, failure = _files_or_failure(benchmark_id, table, table_dir, format)
+        where = wheres[table]
+        if format == "delta":
+            snapshot, failure = _delta_snapshot(table, where)
+            if failure is not None:
+                results.append(failure)
+                continue
+            try:
+                arrow_schema = _delta_arrow_schema(snapshot)
+            except Exception as exc:
+                results.append(TableResult(table, ERROR, {"reason": _error_text(exc), "location": where.display}))
+                continue
+            observed = [(f.name, _types.from_arrow(f.type)) for f in arrow_schema]
+            outcome = _compare_columns(schemas[table.lower()], observed, compare_types)
+            status = _schema_status(outcome)
+            outcome.update(location=where.display, version=int(snapshot.version()))
+            if status == FAILED:
+                outcome["reason"] = "columns or types differ from the canonical schema"
+            results.append(TableResult(table, status, outcome))
+            continue
+        files, failure = _files_or_failure(benchmark_id, table, where, format)
         if failure is not None:
             results.append(failure)
             continue
         try:
             # Every footer is read: a dataset's schema is otherwise taken from one file.
-            file_schemas = [pq.read_schema(path) for path in files]
+            file_schemas = [_read_parquet_schema(where, path) for path in files]
         except Exception as exc:  # unreadable footer: this table could not be checked
             results.append(TableResult(table, ERROR, {"reason": _error_text(exc)}))
             continue
@@ -401,7 +621,7 @@ def check_schema(
         observed = [(f.name, _types.from_arrow(f.type)) for f in first]
         outcome = _compare_columns(schemas[table.lower()], observed, compare_types)
         inconsistent = [
-            os.path.relpath(path, table_dir).replace(os.sep, "/")
+            where.relative(path)
             for path, file_schema in zip(files[1:], file_schemas[1:])
             if not file_schema.equals(first, check_metadata=False)
         ]
@@ -409,16 +629,16 @@ def check_schema(
             outcome["inconsistent_files"] = inconsistent
         status = FAILED if inconsistent else _schema_status(outcome)
         outcome["files_checked"] = len(files)
-        outcome["reference_file"] = os.path.relpath(files[0], table_dir).replace(os.sep, "/")
+        outcome["reference_file"] = where.relative(files[0])
         if status == FAILED:
             outcome["reason"] = "columns or types differ from the canonical schema, or files disagree"
         results.append(TableResult(table, status, outcome))
     return _result("files.schema", SCHEMA, FILES, method, results, details)
 
 
-def _count_lines(path: str) -> int:
+def _count_lines(where: _TableLocation, path: str) -> int:
     count = 0
-    with open(path, "rb") as handle:
+    with where.filesystem.open_input_stream(path) as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             count += chunk.count(b"\n")
     return count
@@ -444,40 +664,57 @@ def check_row_counts(
     format: str = "parquet",
     tables: Optional[Iterable[str]] = None,
     table_locations: Optional[Mapping[str, str]] = None,
+    storage_options: Optional[Mapping[str, Any]] = None,
 ) -> CheckResult:
     """
     Compares row counts with the counts the benchmark defines at ``scale``.
 
     ``scale`` is the generation scale the caller states (e.g. from the manifest); it is
-    never inferred. Parquet counts come from footers, native counts from line counts.
+    never inferred. Parquet counts come from footers, native counts from line counts, Delta
+    counts from the latest snapshot (file statistics, else footers).
     """
     from .scale import normalize_scale
 
     scale = normalize_scale(scale)
     names, scope = _scope(benchmark_id, tables)
-    method = {"parquet": "parquet_footer", "native": "line_count"}.get(format, "none")
+    method = {"parquet": "parquet_footer", "native": "line_count", "delta": "delta_snapshot"}.get(format, "none")
     details = _file_details(benchmark_id, format, location, scope, table_locations)
     details.update(scale=scale, scale_source="caller")
     reason = _no_native_layout(benchmark_id, format)
-    if reason is None and format not in ("parquet", "native"):
-        reason = f"file-level row counting is not implemented for {format}; inspect through an engine"
+    if reason is None and format not in ("parquet", "native", "delta"):
+        reason = _unsupported(format)
     if reason:
         return _whole_check("files.row_count", ROW_COUNT, FILES, method, names, NOT_APPLICABLE, reason, **details)
-    dirs = _table_dirs(location, names, table_locations)
+    wheres = _table_locations(location, names, table_locations, storage_options)
     expected_counts = expected_row_counts(benchmark_id, scale)
     results = []
     for table in names:
-        files, failure = _files_or_failure(benchmark_id, table, dirs[table], format)
+        where = wheres[table]
+        if format == "delta":
+            snapshot, failure = _delta_snapshot(table, where)
+            if failure is not None:
+                results.append(failure)
+                continue
+            try:
+                observed, source = _delta_row_count(snapshot)
+            except ValueError as exc:
+                results.append(TableResult(table, ERROR, {"reason": str(exc), "location": where.display}))
+                continue
+            except Exception as exc:
+                results.append(TableResult(table, ERROR, {"reason": _error_text(exc), "location": where.display}))
+                continue
+            extra = {"version": int(snapshot.version()), "count_source": source}
+            results.append(_row_count_result(table, expected_counts.get(table), observed, extra))
+            continue
+        files, failure = _files_or_failure(benchmark_id, table, where, format)
         if failure is not None:
             results.append(failure)
             continue
         try:
             if format == "parquet":
-                import pyarrow.parquet as pq
-
-                observed = sum(pq.ParquetFile(path).metadata.num_rows for path in files)
+                observed = sum(_parquet_rows(where, path) for path in files)
             else:
-                observed = sum(_count_lines(path) for path in files)
+                observed = sum(_count_lines(where, path) for path in files)
         except Exception as exc:
             results.append(TableResult(table, ERROR, {"reason": _error_text(exc)}))
             continue
@@ -493,18 +730,31 @@ def check_dataset_files(
     format: str = "parquet",
     tables: Optional[Iterable[str]] = None,
     table_locations: Optional[Mapping[str, str]] = None,
+    storage_options: Optional[Mapping[str, Any]] = None,
+    levels: Optional[Iterable[str]] = None,
 ) -> List[CheckResult]:
-    """Runs the completeness, schema and row-count file checks."""
+    """Runs the completeness, schema and row-count file checks (or the given ``levels``)."""
     tables = None if tables is None else list(tables)
-    options: Dict[str, Any] = dict(format=format, tables=tables, table_locations=table_locations)
-    return [
-        check_completeness(benchmark_id, location, **options),
-        check_schema(benchmark_id, location, **options),
-        check_row_counts(benchmark_id, location, scale, **options),
-    ]
+    wanted = list(levels) if levels is not None else [COMPLETENESS, SCHEMA, ROW_COUNT]
+    unknown = sorted(set(wanted) - {COMPLETENESS, SCHEMA, ROW_COUNT})
+    if unknown:
+        raise ValueError(f"File checks support levels {COMPLETENESS}, {SCHEMA}, {ROW_COUNT}; not {', '.join(unknown)}.")
+    options: Dict[str, Any] = dict(
+        format=format, tables=tables, table_locations=table_locations, storage_options=storage_options
+    )
+    results = []
+    if COMPLETENESS in wanted:
+        results.append(check_completeness(benchmark_id, location, **options))
+    if SCHEMA in wanted:
+        results.append(check_schema(benchmark_id, location, **options))
+    if ROW_COUNT in wanted:
+        results.append(check_row_counts(benchmark_id, location, scale, **options))
+    return results
 
 
-def verify_manifest(manifest, tables: Optional[Iterable[str]] = None):
+def verify_manifest(
+    manifest, tables: Optional[Iterable[str]] = None, storage_options: Optional[Mapping[str, Any]] = None
+):
     """
     Runs the file checks at the manifest's stated generation scale; returns a new manifest.
 
@@ -524,6 +774,7 @@ def verify_manifest(manifest, tables: Optional[Iterable[str]] = None):
         format=manifest.format,
         tables=tables,
         table_locations=table_locations,
+        storage_options=storage_options,
     )
     return manifest.with_verification(results)
 

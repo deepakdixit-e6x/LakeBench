@@ -104,3 +104,14 @@ User-facing documentation is [docs/datasets.md](../datasets.md).
 - **Hashing table file contents into the ID**: expensive for TB-scale data and not stable across
   writers with identical logical content; generator identity is used instead.
 - **Inferring scale from row counts**: contradicts LB-DATA-03.
+
+## Addendum (2026-12-02): checks at any location, Delta snapshots
+
+File checks read through `lakebench.loaders.storage` (local, `file://`, `s3://` with
+`storage_options`), so Parquet datasets on S3 are verified without an engine. Delta datasets
+are checked from their transaction log and latest snapshot (delta-rs): completeness needs
+commits and a readable snapshot; schema comes from the snapshot (canonical types are compared,
+including ClickBench, whose loader writes canonical types); row counts come from file
+statistics, falling back to Parquet footers. Iceberg is reported as not verifiable until the
+Iceberg loader exists. `lakebench_api.verify_dataset` and runner `verify` jobs expose this;
+a dataset that does not verify exits 1.
