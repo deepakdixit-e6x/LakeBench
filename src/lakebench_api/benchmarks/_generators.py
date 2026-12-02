@@ -34,6 +34,30 @@ TPCGEN_PLATFORMS = ("linux-x86_64", "windows-x86_64")
 _PARQUET_ONLY = ("parquet",)
 
 
+def _ci(word: str) -> str:
+    return "".join(f"[{c.upper()}{c.lower()}]" if c.isalpha() else c for c in word)
+
+
+#: The generators' COMPRESSION_PATTERN, case-insensitive (they upper-case the codec first) and
+#: in portable ECMA-262 syntax. A test checks both patterns agree.
+COMPRESSION_SCHEMA_PATTERN = (
+    "^(?:"
+    + "|".join(
+        (
+            _ci("UNCOMPRESSED"),
+            _ci("SNAPPY"),
+            _ci("LZO"),
+            _ci("LZ4"),
+            _ci("LZ4_RAW"),
+            _ci("GZIP") + r"(?:\([0-9]+\))?",
+            _ci("BROTLI") + r"(?:\([0-9]+\))?",
+            _ci("ZSTD") + r"\([0-9]+\)",
+        )
+    )
+    + ")$"
+)
+
+
 def _positive_int(name: str, description: str, **kwargs) -> ConfigField:
     return ConfigField(name, "integer", minimum=1, description=description, **kwargs)
 
@@ -59,13 +83,14 @@ def _tpc_options(benchmark: str, tables: tuple[str, ...]) -> ConfigSchema:
             ConfigField(
                 "compression",
                 "string",
-                min_length=1,
-                description="Parquet only. Parquet compression codec, e.g. 'ZSTD(1)' (default) or 'SNAPPY'.",
+                pattern=COMPRESSION_SCHEMA_PATTERN,
+                description="Parquet only. Parquet compression codec: UNCOMPRESSED, SNAPPY, LZO, LZ4, LZ4_RAW, "
+                "GZIP[(n)], BROTLI[(n)] or ZSTD(n) (default 'ZSTD(1)').",
             ),
             ConfigField(
                 "compression_factor",
                 "number",
-                exclusive_minimum=0,
+                minimum=1,
                 description="Parquet only. Uncompressed-to-on-disk byte ratio used to size row groups; "
                 "required for codecs without measured factors.",
             ),
@@ -169,6 +194,7 @@ GENERATORS: dict[str, GeneratorSpec] = {
                         "integer",
                         default=42,
                         minimum=0,
+                        maximum=2**64 - 1,
                         description="Generator seed; 42 matches the pinned reference answers.",
                     ),
                     _positive_int("num_threads", "Generator threads (default: the generator's own)."),
@@ -231,7 +257,7 @@ def _tpcgen_provenance() -> dict[str, Any] | None:
             try:
                 return json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
-                return None
+                continue  # an unreadable file here must not hide a valid one at the next location
     return None
 
 
@@ -270,7 +296,8 @@ def generator_descriptor(spec: GeneratorSpec) -> GeneratorDescriptor:
         tool = GeneratorTool(
             name=spec.tool_name or "tpcgen-cli",
             source=spec.tool_source or TPCGEN_SOURCE,
-            source_revision=TPCGEN_COMMIT,
+            # The bundled binary's own provenance wins: wheels can be built from another commit.
+            source_revision=(provenance or {}).get("commit") or TPCGEN_COMMIT,
             version=(provenance or {}).get("cli_version"),
         )
     elif spec.tool_name:

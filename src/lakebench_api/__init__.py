@@ -151,7 +151,7 @@ def validate_generator_options(
     spec = GENERATORS.get(generator_id)
     if spec is None:
         raise KeyError(f"Unknown generator '{generator_id}'. Known: {', '.join(sorted(GENERATORS))}.")
-    spec.options.validate(options, engine_id=generator_id, schema_id=spec.options_schema_id)
+    spec.options.validate(options, engine_id=generator_id, schema_id=spec.options_schema_id, kind="generator")
     if output_format is None:
         return
     issues = []

@@ -181,3 +181,53 @@ def test_generators_are_in_the_service_catalog_and_cli():
     )
     assert proc.returncode == 0, proc.stderr
     assert [g["generator_id"] for g in json.loads(proc.stdout)] == sorted(_by_id())
+
+
+def test_option_schema_matches_generator_rules():
+    import jsonschema
+
+    import lakebench_api as lb
+    from lakebench.datagen._tpcgen_rs import _TpcgenRsDataGenerator
+
+    samples = ["ZSTD(1)", "zstd(3)", "SNAPPY", "snappy", "GZIP", "gzip(6)", "BROTLI(4)", "LZ4_RAW", "UNCOMPRESSED"]
+    samples += ["ZSTD", "bogus", "ZSTD(x)", "GZIP()", "", "snappy2"]
+    schema = _by_id()["tpch_tpcgen"].options_schema["properties"]["compression"]
+    for codec in samples:
+        accepted_by_generator = bool(_TpcgenRsDataGenerator.COMPRESSION_PATTERN.fullmatch(codec.upper()))
+        accepted_by_schema = jsonschema.Draft202012Validator(schema).is_valid(codec)
+        assert accepted_by_schema == accepted_by_generator, codec
+
+    with pytest.raises(lb.ConfigError, match="compression_factor"):
+        lb.validate_generator_options("tpch_tpcgen", {"compression_factor": 0.5})
+    lb.validate_generator_options("tpch_tpcgen", {"compression_factor": 1})
+    with pytest.raises(lb.ConfigError, match="seed"):
+        lb.validate_generator_options("dbolympics", {"executable": "/x", "seed": 2**64})
+    lb.validate_generator_options("dbolympics", {"executable": "/x", "seed": 2**64 - 1})
+    # Errors name the generator, not an engine.
+    with pytest.raises(lb.ConfigError, match="generator 'tpch_tpcgen'"):
+        lb.validate_generator_options("tpch_tpcgen", {"bogus": 1})
+
+
+def test_bundled_provenance_wins_and_unreadable_files_are_skipped(tmp_path, monkeypatch):
+    import importlib.machinery
+
+    from lakebench_api.benchmarks import _generators
+
+    datagen = tmp_path / "pkg" / "src" / "lakebench" / "datagen"
+    (datagen / "_bin").mkdir(parents=True)
+    (datagen / "_bin" / "tpcgen-cli").write_text("")
+    (datagen / "_bin" / "provenance.json").write_text("{not json")
+    native = tmp_path / "pkg" / "native" / "tpcgen" / "linux-x86_64"
+    native.mkdir(parents=True)
+    (native / "tpcgen-cli").write_text("")
+    (native / "provenance.json").write_text(json.dumps({"commit": "abc123", "cli_version": "tpcgen-cli 9.9"}))
+
+    spec = importlib.machinery.ModuleSpec("lakebench.datagen", None, is_package=True)
+    spec.submodule_search_locations = [str(datagen)]
+    monkeypatch.setattr(_generators.importlib.util, "find_spec", lambda name: spec)
+    monkeypatch.setattr(_generators.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(_generators.platform, "system", lambda: "Linux")
+
+    descriptor = _generators.generator_descriptor(_generators.GENERATORS["tpch_tpcgen"])
+    assert descriptor.requirements.bundled_here is True
+    assert (descriptor.tool.source_revision, descriptor.tool.version) == ("abc123", "tpcgen-cli 9.9")

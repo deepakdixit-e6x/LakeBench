@@ -15,6 +15,7 @@ from functools import lru_cache
 from typing import Iterable
 
 from ..descriptors import BenchmarkDescriptor, ScaleRange
+from ._generators import generator_descriptors
 
 #: TPC data generators accept any scale factor greater than zero.
 POSITIVE_SCALE = ScaleRange(minimum=0, exclusive_minimum=True)
@@ -62,8 +63,6 @@ def describe_load_and_query(
     generation_scales: ScaleRange | None,
     reference_scales: Iterable[int] = (),
 ) -> BenchmarkDescriptor:
-    from ._generators import generator_descriptors
-
     """Descriptor for `_LoadAndQuery` benchmarks, with counts and modes read from the class registries."""
     return BenchmarkDescriptor(
         benchmark_id=benchmark_id,
