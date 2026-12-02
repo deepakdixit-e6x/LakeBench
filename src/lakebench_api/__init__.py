@@ -113,6 +113,9 @@ __all__ = [
     "describe_generators",
     "describe_loaders",
     "describe_queries",
+    "describe_query_set_format",
+    "load_query_set",
+    "validate_query_set",
     "register_benchmark",
     "register_engine",
     "unregister_benchmark",
@@ -204,16 +207,73 @@ def describe_queries(
     catalog: str | None = None,
     schema: str | None = None,
     queries: Iterable[str] | None = None,
+    query_set: Any = None,
 ) -> QuerySetDescriptor:
     """The SQL a run would execute (canonical source, and rendered for ``engine_id``), in order.
+
+    With ``query_set`` (a custom ``lakebench.query_set/1`` folder, zip or mapping), describes
+    that set instead of the built-in queries.
 
     See `lakebench_api.queries`. Never connects to an engine or imports its SDK.
     """
     from .queries import describe_queries as _describe
 
     return _describe(
-        benchmark_id, scale=scale, engine_id=engine_id, mode=mode, catalog=catalog, schema=schema, queries=queries
+        benchmark_id,
+        scale=scale,
+        engine_id=engine_id,
+        mode=mode,
+        catalog=catalog,
+        schema=schema,
+        queries=queries,
+        query_set=query_set,
     )
+
+
+def describe_query_set_format() -> dict:
+    """The custom query set upload format: layout, limits and the manifest JSON Schema."""
+    from .query_sets import MANIFEST_FILE, MANIFEST_SCHEMA, MAX_FILE_BYTES, MAX_QUERIES, QUERY_ID, QUERY_SET_FORMAT
+
+    return {
+        "format": QUERY_SET_FORMAT,
+        "layout": {
+            "manifest": MANIFEST_FILE,
+            "queries": "queries/<id>.sql (any path, referenced by 'file')",
+            "overrides": "overrides/<engine_id>/<id>.sql (optional, in the engine's own dialect)",
+            "archive": "a folder, or a zip of it (manifest at the root or in one top-level folder)",
+        },
+        "rules": {
+            "statement": "exactly one read-only SELECT/WITH statement per query",
+            "tables": "unqualified names of the benchmark's tables; LakeBench qualifies them per engine",
+            "query_id": QUERY_ID.pattern + "; unique; not a built-in query id of the benchmark",
+            "dialect": "any SQLGlot read dialect ('ansi' = SQLGlot's generic dialect); per query override allowed",
+            "max_queries": MAX_QUERIES,
+            "max_file_bytes": MAX_FILE_BYTES,
+            "encoding": "UTF-8",
+        },
+        "manifest_schema": MANIFEST_SCHEMA,
+    }
+
+
+def load_query_set(source: Any):
+    """Loads a custom query set (folder, zip path/bytes, file mapping or inline manifest)."""
+    from .query_sets import load_query_set as _load
+
+    return _load(source)
+
+
+def validate_query_set(
+    source: Any,
+    *,
+    benchmark_id: str | None = None,
+    engines: Iterable[str] = (),
+    catalog: str | None = None,
+    schema: str | None = None,
+) -> dict:
+    """Validates a custom query set and renders it for ``engines`` (``lakebench.query_set_validation/1``)."""
+    from .query_sets import validate_query_set as _validate
+
+    return _validate(source, benchmark_id=benchmark_id, engines=engines, catalog=catalog, schema=schema)
 
 
 def verify_dataset(

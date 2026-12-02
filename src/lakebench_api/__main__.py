@@ -8,13 +8,17 @@ python -m lakebench_api --job ...         same as ``run`` (the original image in
 import sys
 
 USAGE = (
-    "usage: python -m lakebench_api {describe,run} ...\n"
+    "usage: python -m lakebench_api {describe,run,validate-query-set} ...\n"
     "       python -m lakebench_api --job JOB [--events FILE] [--result FILE]\n"
 )
 
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "validate-query-set":
+        from .query_sets import main as validate_main
+
+        return validate_main(argv[1:])
     if argv and argv[0] == "describe":
         from .describe import main as describe_main
 

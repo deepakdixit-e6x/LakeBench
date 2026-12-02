@@ -57,6 +57,12 @@ completed attempts are kept, and the result is still written. Outside the query 
 (connecting, loading) or on a second signal the runner stops immediately with exit 3 and a
 result whose `run` is null. Verified with `docker stop` on the DuckDB image.
 
+## Custom query sets
+
+`"workload": {"query_set": {"path": "/work/acme.zip"}}` (or `{"manifest": {...}}` inline) runs a
+custom `lakebench.query_set/1` set on the job's engine, rendered like built-in queries. See
+`docs/e6/query-sets.md` for the format, `validate-query-set` and preview.
+
 ## Dataset jobs (generate and load, no engine)
 
 A job with `datagen` and/or `load` sections instead of `engine`/`workload` prepares data
@@ -160,6 +166,7 @@ SDK, connect, or read credentials, so it works in the base image (and in every e
 | `describe benchmarks` | Benchmark descriptors (query counts, scales, workload modes, hashes, generators) |
 | `describe generators` | Data generators: published scales, output formats, generator options, requirements |
 | `describe queries --benchmark B [--scale S] [--engine E] [--mode M] [--catalog C --schema S] [--query Q]` | The queries a run executes, in order: canonical source text and sha256, query-parameter scale (and fallback), provenance; with `--engine`, the SQL rendered for that engine and the rewrite rules applied |
+| `describe query-set-format` | The custom query set upload format and manifest JSON Schema |
 | `describe loaders` | Loaders (generated files to tables): output format, storage schemes, options, benchmarks |
 | `describe catalog-providers` | Catalog providers and each engine's support |
 | `describe qualification` | The qualification matrix (`lakebench.qualification/1`) |

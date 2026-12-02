@@ -166,8 +166,10 @@ def validate_job(job: Any) -> None:
     if not isinstance(engine.get("config", {}), Mapping):
         raise JobError("'engine.config' must be an object.")
     workload = job.get("workload")
-    if not isinstance(workload, Mapping) or len(set(workload) & {"benchmark", "custom_sql"}) != 1:
-        raise JobError("'workload' must contain exactly one of 'benchmark' or 'custom_sql'.")
+    if not isinstance(workload, Mapping) or len(set(workload) & {"benchmark", "custom_sql", "query_set"}) != 1:
+        raise JobError("'workload' must contain exactly one of 'benchmark', 'custom_sql' or 'query_set'.")
+    if "query_set" in workload:
+        _query_set_source(workload["query_set"])
     if "benchmark" in workload:
         benchmark = workload["benchmark"]
         if not isinstance(benchmark, Mapping) or not isinstance(benchmark.get("id"), str):
@@ -183,6 +185,63 @@ def validate_job(job: Any) -> None:
     if not isinstance(job.get("session_settings", {}) or {}, Mapping):
         raise JobError("'session_settings' must be an object.")
     _plan(job)
+
+
+def _query_set_source(spec: Any):
+    """The query set source of ``workload.query_set``: an inline manifest or a path (folder/zip)."""
+    if not isinstance(spec, Mapping) or len(set(spec) & {"manifest", "path"}) != 1:
+        raise JobError(
+            "'workload.query_set' must contain exactly one of 'manifest' (inline) or 'path' (folder or zip)."
+        )
+    unknown = set(spec) - {"manifest", "path", "benchmark_id"}
+    if unknown:
+        raise JobError(f"Unknown workload.query_set fields: {sorted(unknown)}")
+    if "manifest" in spec and not isinstance(spec["manifest"], Mapping):
+        raise JobError("'workload.query_set.manifest' must be an object.")
+    if "path" in spec and (not isinstance(spec["path"], str) or not spec["path"]):
+        raise JobError("'workload.query_set.path' must be a folder or zip path.")
+    return spec.get("manifest") if "manifest" in spec else spec["path"]
+
+
+def _query_set_workload(spec: Mapping[str, Any], engine_id: str, engine) -> Any:
+    """Loads the set and renders every query for the job's engine; problems are invalid-job errors."""
+    from lakebench.execution import QuerySpec, Workload
+
+    from .query_sets import QuerySetError, _check_engine_pair, _engine_classes, load_query_set, render_custom_query
+
+    try:
+        query_set = load_query_set(_query_set_source(spec))
+    except QuerySetError as error:
+        raise JobError(str(error)) from error
+    if spec.get("benchmark_id") not in (None, query_set.benchmark_id):
+        raise JobError(f"The query set is for {query_set.benchmark_id}, not {spec['benchmark_id']}.")
+    (engine_spec, engine_class) = _engine_classes([engine_id])[engine_id]
+    catalog = getattr(engine, "catalog_name", None) if engine is not None else None
+    schema = getattr(engine, "schema_name", None) if engine is not None else None
+    problem = _check_engine_pair(query_set, engine_id, engine_spec, engine_class, None, None)
+    if problem:
+        raise JobError(problem + ".")
+    specs, problems = [], []
+    for query in query_set.queries:
+        try:
+            rendered, rules, is_override = render_custom_query(
+                query_set, query, engine_id, engine_spec, engine_class, catalog=catalog, schema=schema
+            )
+        except Exception as error:
+            problems.append(f"{query.query_id}: {type(error).__name__}: {error}")
+            continue
+        specs.append(QuerySpec.from_sql(query.query_id, rendered, source_sql=query.sql, source_dialect=query.dialect))
+    if problems:
+        raise JobError(f"Query set {query_set.name} does not render for {engine_id}:\n" + "\n".join(problems))
+    metadata = {
+        "query_set_id": query_set.query_set_id,
+        "query_set_name": query_set.name,
+        "query_set_version": query_set.version or "",
+        "benchmark_id": query_set.benchmark_id,
+    }
+    return query_set, Workload(
+        workload_id=f"query_set:{query_set.name}", kind="custom", queries=tuple(specs), metadata=metadata
+    )
 
 
 def run_job(
@@ -233,6 +292,9 @@ def run_job(
         if observer is not None:
             observer(_scrub_event(event, secrets))
 
+    if "query_set" in workload_spec:
+        # Structural and rendering problems are found before anything connects.
+        _query_set_workload(workload_spec["query_set"], job["engine"]["id"], None)
     engine = create_engine(job["engine"]["id"], engine_config)
     try:
         if "benchmark" in workload_spec:
@@ -255,6 +317,28 @@ def run_job(
             result = getattr(benchmark, "last_run_result", None)
             if result is None:
                 raise JobError("The job ran no queries (empty query list?).")
+        elif "query_set" in workload_spec:
+            query_set, workload = _query_set_workload(workload_spec["query_set"], job["engine"]["id"], engine)
+            if getattr(engine, "REQUIRES_TABLE_REGISTRATION", False):
+                # Engines that resolve tables in a local session (DuckDB, DataFusion) need the
+                # benchmark tables the set reads registered first, as built-in benchmarks do.
+                from .query_sets import referenced_tables
+
+                for table in referenced_tables(query_set):
+                    engine.register_table(table)
+            session = open_session(engine, session_settings)
+            try:
+                result = WorkloadRunner(
+                    session,
+                    workload,
+                    plan,
+                    observer=scrubbed_observer,
+                    cancellation=cancellation,
+                    run_id=job.get("run_id"),
+                    secrets=_secret_values(secrets),
+                ).run()
+            finally:
+                session.close()
         else:
             spec = workload_spec["custom_sql"]
             workload = custom_sql_workload(
@@ -286,8 +370,7 @@ def run_job(
     payload = {
         "schema": RESULT_SCHEMA,
         "engine_id": job["engine"]["id"],
-        "workload": {k: v for k, v in workload_spec.items() if k != "custom_sql"}
-        or {"custom_sql": {"workload_id": workload_spec["custom_sql"].get("workload_id", "custom")}},
+        "workload": _workload_summary(workload_spec, locals().get("query_set")),
         "started_at": started_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         "outcome": result.outcome,
         "run": result.to_dict(),
@@ -316,6 +399,14 @@ def _terminate_children() -> None:
                 os.kill(int(entry), signal.SIGTERM)
         except (OSError, IndexError, ValueError):
             continue
+
+
+def _workload_summary(workload_spec: Mapping[str, Any], query_set: Any) -> dict:
+    if "custom_sql" in workload_spec:
+        return {"custom_sql": {"workload_id": workload_spec["custom_sql"].get("workload_id", "custom")}}
+    if "query_set" in workload_spec and query_set is not None:
+        return {"query_set": query_set.identity()}
+    return dict(workload_spec)
 
 
 class _JsonLinesObserver:

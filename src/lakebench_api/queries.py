@@ -180,6 +180,7 @@ def describe_queries(
     catalog: Optional[str] = None,
     schema: Optional[str] = None,
     queries: Optional[Iterable[str]] = None,
+    query_set: Any = None,
 ) -> QuerySetDescriptor:
     """The queries a run of ``benchmark_id`` would execute, in order, optionally rendered for an engine.
 
@@ -193,6 +194,8 @@ def describe_queries(
     """
     if mode not in MODES:
         raise QueryError(f"mode must be one of: {', '.join(MODES)}.")
+    if query_set is not None:
+        return _describe_custom(benchmark_id, query_set, scale, engine_id, mode, catalog, schema, queries)
     benchmark_class = _benchmark_class(benchmark_id)
     if mode not in benchmark_class.MODE_REGISTRY:
         raise QueryError(f"{benchmark_id} has no {mode} mode.")
@@ -291,5 +294,73 @@ def describe_queries(
         catalog=catalog,
         schema=schema,
         provenance=_provenance(benchmark_id, query_scale),
+        queries=tuple(described),
+    )
+
+
+def _describe_custom(benchmark_id, source, scale, engine_id, mode, catalog, schema, queries):
+    """A custom query set described like a built-in one: the set's order, source and rendered SQL."""
+    from .query_sets import QuerySetError, _check_engine_pair, _engine_classes, load_query_set, render_custom_query
+
+    _benchmark_class(benchmark_id)
+    scale = _check_scale(benchmark_id, scale)
+    try:
+        query_set = load_query_set(source)
+    except QuerySetError as error:
+        raise QueryError(str(error)) from error
+    if query_set.benchmark_id != benchmark_id:
+        raise QueryError(f"The query set is for {query_set.benchmark_id}, not {benchmark_id}.")
+    selected = list(query_set.queries)
+    if queries is not None:
+        if isinstance(queries, str):
+            raise QueryError("queries must be a list of query IDs, e.g. ['q1'].")
+        by_id = {q.query_id: q for q in query_set.queries}
+        unknown = sorted(set(queries) - set(by_id))
+        if unknown:
+            raise QueryError(f"Unknown queries in {query_set.name}: {', '.join(unknown)}.")
+        selected = [by_id[name] for name in queries]
+    dialect = None
+    engine = None
+    if engine_id is not None:
+        (spec, cls) = _engine_classes([engine_id])[engine_id]
+        problem = _check_engine_pair(query_set, engine_id, spec, cls, catalog, schema)
+        if problem:
+            raise QueryError(problem + ".")
+        engine = (spec, cls)
+        dialect = cls.SQLGLOT_DIALECT
+    described = []
+    for position, query in enumerate(selected, start=1):
+        rendered, rules = None, ()
+        if engine is not None:
+            try:
+                rendered, rules, _ = render_custom_query(
+                    query_set, query, engine_id, engine[0], engine[1], catalog=catalog, schema=schema
+                )
+            except Exception as error:
+                raise QueryError(f"{query.query_id}: cannot render for {engine_id}: {error}") from error
+        described.append(
+            QueryDescriptor(
+                query_id=query.query_id,
+                position=position,
+                progress=None,
+                source_sql=query.sql,
+                source_sha256=query.source_sha256,
+                rendered_sql=rendered,
+                applied_rules=tuple(rules),
+            )
+        )
+    return QuerySetDescriptor(
+        benchmark_id=benchmark_id,
+        mode=mode,
+        generation_scale=scale,
+        query_scale=None,
+        query_fallback=False,
+        scale_note="custom query set: no scale-dependent parameters",
+        reference_answers=False,
+        engine_id=engine_id,
+        dialect=dialect,
+        catalog=catalog,
+        schema=schema,
+        provenance={"query_set": query_set.identity(), "description": query_set.description},
         queries=tuple(described),
     )
