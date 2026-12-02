@@ -50,7 +50,7 @@ def test_parquet_dataset_passes_every_level(tmp_path):
 
     _parquet_dataset(tmp_path)
     document = lb.verify_dataset("tpch", str(tmp_path), scale=1, tables=["region", "nation"])
-    assert document["schema"] == "lakebench.dataset_check/1" and document["status"] == "passed"
+    assert document["schema"] == "lakebench.dataset_check/2" and document["status"] == "passed"
     assert _statuses(document) == {
         "files.completeness": "passed",
         "files.schema": "passed",
@@ -354,3 +354,97 @@ def test_verify_only_failures_keep_the_dataset_check_kind(tmp_path, monkeypatch)
     monkeypatch.setattr(verification, "verify_dataset", broken)
     result = run_job(_job(verify={"benchmark_id": "tpch", "location": str(tmp_path)}))
     assert result["kind"] == "dataset_check" and result["outcome"] == "failed" and result["failed_stage"] == "verify"
+
+
+# --- schema policy ---------------------------------------------------------------------
+
+
+def _off_schema(root):
+    # Right rows, but region lacks r_comment and has an extra column; nation is fine.
+    region = _region().drop_columns(["r_comment"]).append_column("note", pa.array(["x"] * 5))
+    _parquet_dataset(root, region=region)
+
+
+def test_schema_differences_warn_by_default(tmp_path):
+    import lakebench_api as lb
+
+    _off_schema(tmp_path)
+    document = lb.verify_dataset("tpch", str(tmp_path), scale=1, tables=["region", "nation"])
+    assert document["schema_policy"] == "warn" and document["status"] == "passed_with_warnings"
+    assert document["warnings"] == ["region: missing columns r_comment; extra columns note"]
+    schema = next(c for c in document["checks"] if c["level"] == "schema")
+    assert schema["status"] == "failed" and schema["enforced"] is False  # the evidence is kept as is
+    assert all(c.get("enforced", True) for c in document["checks"] if c["level"] != "schema")
+
+
+def test_schema_policy_fail_restores_strict_verification(tmp_path):
+    import lakebench_api as lb
+
+    _off_schema(tmp_path)
+    document = lb.verify_dataset("tpch", str(tmp_path), scale=1, tables=["region", "nation"], schema_policy="fail")
+    assert document["status"] == "failed" and document["warnings"] == []
+    with pytest.raises(lb.verification.VerificationError, match="schema_policy"):
+        lb.verify_dataset("tpch", str(tmp_path), schema_policy="ignore")
+
+
+def test_warnings_never_hide_missing_tables_or_wrong_counts(tmp_path):
+    import lakebench_api as lb
+
+    region = _region(rows=4).drop_columns(["r_comment"])
+    _parquet_dataset(tmp_path, region=region)
+    document = lb.verify_dataset("tpch", str(tmp_path), scale=1, tables=["region", "nation"])
+    assert document["status"] == "failed"  # row count still fails
+    assert document["warnings"] == ["region: missing columns r_comment"]
+    only_schema = lb.verify_dataset("tpch", str(tmp_path), tables=["region"], levels=["schema"])
+    assert only_schema["status"] == "passed_with_warnings"
+
+
+def test_verify_jobs_take_the_schema_policy(tmp_path):
+    from lakebench_api.runner import JobError, run_job, validate_job
+
+    _off_schema(tmp_path / "raw")
+    warn = run_job(_job(verify={"benchmark_id": "tpch", "location": str(tmp_path / "raw"), "scale": 1,
+                                "tables": ["region", "nation"]}))  # fmt: skip
+    assert warn["outcome"] == "completed" and warn["verification"]["status"] == "passed_with_warnings"
+    strict = run_job(_job(verify={"benchmark_id": "tpch", "location": str(tmp_path / "raw"), "scale": 1,
+                                  "tables": ["region", "nation"], "schema_policy": "fail"}))  # fmt: skip
+    assert strict["outcome"] == "completed_with_failures" and strict["verification"]["status"] == "failed"
+    with pytest.raises(JobError, match="schema_policy"):
+        validate_job(_job(verify={"benchmark_id": "tpch", "location": "/x", "schema_policy": "maybe"}))
+
+
+def test_warn_never_relaxes_missing_or_unreadable_tables(tmp_path):
+    import lakebench_api as lb
+
+    _off_schema(tmp_path)
+    import shutil
+
+    shutil.rmtree(tmp_path / "nation")
+    missing = lb.verify_dataset("tpch", str(tmp_path), tables=["region", "nation"], levels=["schema"])
+    assert missing["status"] == "failed"
+    assert missing["warnings"] == ["region: missing columns r_comment; extra columns note"]
+    (tmp_path / "nation").mkdir()
+    (tmp_path / "nation" / "broken.parquet").write_bytes(b"not parquet")
+    unreadable = lb.verify_dataset("tpch", str(tmp_path), tables=["region", "nation"], levels=["schema"])
+    assert unreadable["status"] == "error" and len(unreadable["warnings"]) == 1
+
+
+def test_warnings_from_every_schema_check_are_kept():
+    from lakebench_api.verification import apply_schema_policy
+
+    def check(table, column):
+        return {"level": "schema", "status": "failed",
+                "tables": [{"table": table, "status": "failed", "details": {"missing_columns": [column]}}]}  # fmt: skip
+
+    status, warnings = apply_schema_policy([check("a", "x"), check("b", "y")], "warn")
+    assert status == "passed_with_warnings" and warnings == ["a: missing columns x", "b: missing columns y"]
+
+
+def test_job_results_surface_schema_warnings(tmp_path):
+    from lakebench_api.runner import run_job
+
+    _off_schema(tmp_path / "raw")
+    result = run_job(_job(verify={"benchmark_id": "tpch", "location": str(tmp_path / "raw"), "scale": 1,
+                                  "tables": ["region", "nation"]}))  # fmt: skip
+    assert result["warnings"] == ["region: missing columns r_comment; extra columns note"]
+    assert "passed_with_warnings" in result["warning"]
