@@ -16,13 +16,16 @@ import importlib.resources
 import json
 import logging
 import math
-import warnings
+import threading
 from typing import Any, Iterable, Optional
 
 from .descriptors import QueryDescriptor, QuerySetDescriptor
 
 MODES = ("query", "power_test")
 _TPC = ("tpch", "tpcds")
+SUPPORTED_BENCHMARKS = ("tpch", "tpcds", "clickbench", "dbolympics")
+#: Engines whose constructor always clears catalog_name, so a run never qualifies with it.
+_CLEARS_CATALOG = {"clickhouse"}
 _MANIFEST_FIELDS = {
     "tpch": (
         "tpch_specification_version",
@@ -56,6 +59,8 @@ class QueryError(ValueError):
 def _benchmark_class(benchmark_id: str):
     from .registry import get_benchmark_spec, load_object
 
+    if benchmark_id not in SUPPORTED_BENCHMARKS:
+        raise QueryError(f"describe_queries supports {', '.join(SUPPORTED_BENCHMARKS)}; not {benchmark_id!r}.")
     try:
         spec = get_benchmark_spec(benchmark_id)
     except KeyError as error:
@@ -124,15 +129,21 @@ def _provenance(benchmark_id: str, query_scale: Optional[int]) -> dict[str, Any]
 
 
 class _DropScaleFallbackWarning(logging.Filter):
+    """Drops the fallback warning only for records logged by this thread (others are untouched)."""
+
+    def __init__(self, thread_id: int):
+        super().__init__()
+        self.thread_id = thread_id
+
     def filter(self, record: logging.LogRecord) -> bool:
-        return "does not have a matching" not in str(record.msg)
+        return record.thread != self.thread_id or "does not have a matching" not in str(record.msg)
 
 
 @contextlib.contextmanager
 def _quiet_scale_fallback():
     """The fallback is reported in the descriptor; the benchmark's run-time warning is noise here."""
     loggers = [logging.getLogger(f"lakebench.benchmarks.{name}.{name}") for name in _TPC]
-    quiet = _DropScaleFallbackWarning()
+    quiet = _DropScaleFallbackWarning(threading.get_ident())
     for logger in loggers:
         logger.addFilter(quiet)
     try:
@@ -175,7 +186,10 @@ def describe_queries(
     ``scale`` is the data's generation scale. TPC-H/TPC-DS ship query parameters for SF1000
     and SF10000; other scales (and ``None``) use the SF1000 set and report
     ``query_fallback=True``. ``catalog``/``schema`` qualify table names when rendering.
-    ``queries`` limits the result to those IDs (order follows the mode).
+    ``queries`` describes a run with that query list: caller order, duplicates kept, ``"*"``
+    expanded, no stream progress (as the runner executes an explicit list). Engines that read
+    tables by path (embedded) take no ``catalog``/``schema``; ClickHouse takes no ``catalog``.
+    Benchmark/engine pairs a run would refuse (e.g. dbOlympics on Snowflake) raise `QueryError`.
     """
     if mode not in MODES:
         raise QueryError(f"mode must be one of: {', '.join(MODES)}.")
@@ -189,13 +203,21 @@ def describe_queries(
     resolution = resolve_query_scale(benchmark_id, scale, ALLOW_FALLBACK)
     query_scale = int(resolution.query_scale) if resolution.query_scale is not None else None
 
-    order = _order(benchmark_class, mode)
-    if queries is not None:
-        wanted = list(queries)
-        unknown = sorted(set(wanted) - set(benchmark_class.QUERY_REGISTRY))
-        if unknown:
-            raise QueryError(f"Unknown {benchmark_id} queries: {', '.join(unknown)}.")
-        order = [(progress, name) for progress, name in order if name in set(wanted)]
+    if isinstance(queries, str):
+        raise QueryError("queries must be a list of query IDs, e.g. ['q1'].")
+    wanted = None if queries is None else list(queries)
+    if wanted is None or wanted == ["*"]:
+        order = _order(benchmark_class, mode)
+    else:
+        # A run with an explicit query_list executes it as given: caller order, duplicates
+        # kept, '*' expanded to the registry, no stream progress (as `_LoadAndQuery` does).
+        expanded = []
+        for name in wanted:
+            expanded.extend(benchmark_class.QUERY_REGISTRY if name == "*" else [name])
+        unknown = sorted(set(expanded) - set(benchmark_class.QUERY_REGISTRY))
+        if not expanded or unknown:
+            raise QueryError(f"Unknown {benchmark_id} queries: {', '.join(unknown) or '(none given)'}.")
+        order = [(None, name) for name in expanded]
 
     render = None
     dialect = None
@@ -209,6 +231,19 @@ def describe_queries(
             raise QueryError(str(error)) from error
         engine_class = load_object(engine_spec.engine_class_path)
         dialect = engine_class.SQLGLOT_DIALECT
+        registered = tuple(getattr(benchmark_class, "BENCHMARK_IMPL_REGISTRY", {}) or ())
+        if registered and not issubclass(engine_class, registered):
+            raise QueryError(f"{benchmark_id} does not run on {engine_id}.")
+        # Follow the engine's own rules: embedded engines and ClickHouse never qualify with these.
+        if engine_spec.mode == "embedded" and (catalog or schema):
+            raise QueryError(f"{engine_id} reads tables by path; it takes no catalog or schema.")
+        if engine_id in _CLEARS_CATALOG and catalog:
+            raise QueryError(f"{engine_id} takes a schema (database) but no catalog.")
+        if benchmark_id == "dbolympics":
+            from lakebench.engines.e6data import E6Data
+
+            if issubclass(engine_class, E6Data):
+                dialect = "e6data (dbOlympics renderer, Spark-based)"
         if benchmark_id == "dbolympics":
 
             def render(name: str):
@@ -220,8 +255,7 @@ def describe_queries(
             kwargs: dict[str, Any] = {}
             if benchmark_id in _TPC:
                 kwargs = {"scale_factor": scale, "query_scale_mode": ALLOW_FALLBACK}
-            with warnings.catch_warnings(), _quiet_scale_fallback():
-                warnings.simplefilter("ignore")
+            with _quiet_scale_fallback():
                 benchmark = benchmark_class(engine=engine, scenario_name="describe-queries", **kwargs)
 
             def render(name: str):

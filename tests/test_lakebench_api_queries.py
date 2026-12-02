@@ -82,8 +82,30 @@ def test_power_test_order_follows_the_stream():
     query_mode = lb.describe_queries("tpcds", scale=1000)
     assert [q.query_id for q in query_mode.queries] == list(TPCDS.QUERY_REGISTRY)
     assert all(q.progress is None for q in query_mode.queries)
-    subset = lb.describe_queries("tpcds", scale=1000, mode="power_test", queries=["q1", "q96"])
-    assert [q.query_id for q in subset.queries] == ["q96", "q1"]
+    # An explicit list runs as given (as _LoadAndQuery runs a query_list): caller order,
+    # duplicates kept, no stream progress; ["*"] is the full plan.
+    subset = lb.describe_queries("tpcds", scale=1000, mode="power_test", queries=["q1", "q96", "q1"])
+    assert [(q.query_id, q.progress) for q in subset.queries] == [("q1", None), ("q96", None), ("q1", None)]
+    star = lb.describe_queries("tpcds", scale=1000, mode="power_test", queries=["*"])
+    assert [(q.progress, q.query_id) for q in star.queries] == plan
+    mixed = lb.describe_queries("tpch", scale=1000, queries=["q5", "*"])
+    assert [q.query_id for q in mixed.queries][:2] == ["q5", "q1"] and len(mixed.queries) == 23
+
+
+def test_explicit_query_list_matches_the_runner_order():
+    import warnings
+
+    import lakebench_api as lb
+    from lakebench.benchmarks.tpch import TPCH
+    from lakebench_api.queries import _render_engine
+    from lakebench_api.registry import get_engine_spec, load_object
+
+    engine = _render_engine(load_object(get_engine_spec("trino").engine_class_path), "c", "s")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        benchmark = TPCH(engine=engine, scenario_name="order", scale_factor=1000, query_list=["q5", "q1", "q5"])
+    described = lb.describe_queries("tpch", scale=1000, queries=["q5", "q1", "q5"])
+    assert [q.query_id for q in described.queries] == benchmark.query_list
 
 
 def test_rendered_sql_matches_a_real_duckdb_benchmark(tmp_path):
@@ -117,9 +139,13 @@ def test_every_engine_renders_every_benchmark_without_sdks():
         "import sys, json\n"
         "import lakebench_api as lb\n"
         "counts = {}\n"
-        "for engine in [d.engine_id for d in lb.describe_engines()]:\n"
+        "for d in lb.describe_engines():\n"
+        "    engine = d.engine_id\n"
+        "    qualify = {} if d.mode == 'embedded' else ({'schema': 's'} if engine == 'clickhouse' else {'catalog': 'c', 'schema': 's'})\n"
         "    for bench, scale in (('tpch', 1000), ('tpcds', 1000), ('clickbench', None), ('dbolympics', 1)):\n"
-        "        described = lb.describe_queries(bench, scale=scale, engine_id=engine, catalog='c', schema='s')\n"
+        "        if bench == 'dbolympics' and engine not in ('duckdb', 'e6data'):\n"
+        "            continue\n"
+        "        described = lb.describe_queries(bench, scale=scale, engine_id=engine, **qualify)\n"
         "        assert all(q.rendered_sql for q in described.queries), (engine, bench)\n"
         "        counts[f'{engine}/{bench}'] = len(described.queries)\n"
         f"loaded = sorted(m for m in sys.modules if m.split('.')[0] in {SDK_ROOTS!r})\n"
@@ -156,6 +182,12 @@ def test_rendering_qualifies_tables_and_uses_the_engine_dialect():
         ({"benchmark_id": "clickbench", "scale": 1}, "fixed dataset"),
         ({"benchmark_id": "dbolympics", "scale": 1.5}, "whole"),
         ({"benchmark_id": "tpch", "scale": 0}, "positive"),
+        ({"benchmark_id": "tpch", "queries": "q6"}, "list of query IDs"),
+        ({"benchmark_id": "tpch", "queries": []}, "none given"),
+        ({"benchmark_id": "dbolympics", "scale": 1, "engine_id": "snowflake"}, "does not run on snowflake"),
+        ({"benchmark_id": "tpch", "engine_id": "duckdb", "catalog": "c"}, "takes no catalog or schema"),
+        ({"benchmark_id": "tpch", "engine_id": "duckdb", "schema": "s"}, "takes no catalog or schema"),
+        ({"benchmark_id": "tpch", "engine_id": "clickhouse", "catalog": "c", "schema": "s"}, "no catalog"),
     ],
 )
 def test_invalid_requests(kwargs, message):
@@ -198,3 +230,32 @@ def test_descriptor_round_trip_and_cli(tmp_path):
     assert run("engines", "--benchmark", "tpch").returncode == 2
     bad = run("queries", "--benchmark", "tpch", "--query", "q99")
     assert bad.returncode == 4 and "q99" in bad.stderr
+
+
+def test_unsupported_registered_benchmark_is_reported_clearly():
+    import lakebench_api as lb
+    from lakebench_api.queries import QueryError
+
+    with pytest.raises(QueryError, match="describe_queries supports"):
+        lb.describe_queries("mybench")
+
+
+def test_fallback_warning_is_dropped_only_for_the_describing_thread():
+    import logging
+    import threading
+
+    from lakebench_api.queries import _DropScaleFallbackWarning
+
+    quiet = _DropScaleFallbackWarning(threading.get_ident())
+    record = logging.LogRecord("x", logging.WARNING, "f", 1, "TPC-H scale factor 1 does not have a matching", (), None)
+    assert quiet.filter(record) is False
+    record.thread = threading.get_ident() + 1
+    assert quiet.filter(record) is True
+
+
+def test_dbolympics_e6data_dialect_is_reported():
+    import lakebench_api as lb
+
+    described = lb.describe_queries("dbolympics", scale=1, engine_id="e6data", queries=["q001"])
+    assert described.dialect.startswith("e6data")
+    assert lb.describe_queries("dbolympics", scale=1, engine_id="duckdb", queries=["q001"]).dialect == "duckdb"
