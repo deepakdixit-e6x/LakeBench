@@ -135,6 +135,24 @@ manifest = load_dataset(
 - On S3 the loader sets `AWS_S3_ALLOW_UNSAFE_RENAME=true` (one writer per table) unless a
   locking provider is configured. No catalog registration yet: tables are written by path.
 
+## Verifying a dataset at a location
+
+`lakebench_api.verify_dataset(benchmark_id, location, format=, scale=, tables=, levels=,
+storage_options=)` (and runner `verify` jobs, see `docs/e6/runner.md`) runs the file checks below
+on a local path or `s3://` URI without an engine:
+
+| Format | Completeness | Schema | Row count |
+|---|---|---|---|
+| `parquet` | data files in every table folder (dbOlympics: each period once) | every file footer vs the canonical schema | footers |
+| `native` | data files present | not applicable (untyped) | line counts |
+| `delta` | transaction log has commits and the latest snapshot is readable | latest snapshot schema (canonical types compared) | snapshot file statistics, else footers |
+| `iceberg` | not verifiable yet | not verifiable yet | not verifiable yet |
+
+The result (`lakebench.dataset_check/1`) has a per-check, per-table outcome and an overall
+`status`: `failed` if any check failed, else `error` if any table could not be read, else
+`passed`; `not_verifiable` when no check applied. An unreachable store is an `error`, never a
+pass. `check_dataset_files`/`verify_manifest` accept `storage_options` as well.
+
 ## Checks and evidence levels
 
 A check never infers a scale from a path, schema or catalog name: row-count expectations use only

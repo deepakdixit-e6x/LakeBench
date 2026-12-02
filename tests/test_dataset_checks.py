@@ -168,9 +168,17 @@ def test_subset_scope_and_unknown_tables(tpch_root):
         check_completeness("tpch", str(tpch_root), tables=["regions"])
 
 
-def test_remote_locations_report_errors_not_passes():
-    result = check_completeness("tpch", "s3://bucket/tpch")
+def test_unreachable_remote_locations_report_errors_not_passes():
+    # Nothing listens on port 9: the store cannot be read, so nothing is passed or failed.
+    unreachable = {"aws_endpoint_url": "http://127.0.0.1:9", "aws_allow_http": "true", "aws_region": "us-east-1",
+                   "aws_access_key_id": "k", "aws_secret_access_key": "s"}  # fmt: skip
+    result = check_completeness("tpch", "s3://bucket/tpch", tables=["region"], storage_options=unreachable)
     assert result.status == ERROR and set(_statuses(result).values()) == {ERROR}
+
+
+def test_tables_without_any_location_are_errors():
+    result = check_completeness("tpch", None, tables=["region"])
+    assert result.status == ERROR and result.table("region").details["reason"] == "no location is known for this table"
 
 
 def test_native_files_are_counted_by_lines_and_schema_is_not_applicable(tmp_path):

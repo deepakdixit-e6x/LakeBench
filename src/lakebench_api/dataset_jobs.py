@@ -33,7 +33,10 @@ from lakebench.execution import CancellationToken, Event
 from .config_schema import ConfigError
 
 MANIFEST_FILE = "_lakebench_manifest.json"
-DATASET_KEYS = ("datagen", "load")
+DATASET_KEYS = ("datagen", "load", "verify")
+_VERIFY_FIELDS = {"benchmark_id", "location", "format", "scale", "tables", "levels", "storage_options"}
+#: With a load, verify reads the loaded tables; these come from the load and may not be set.
+_VERIFY_DERIVED = {"benchmark_id", "location", "format", "storage_options"}
 _DATAGEN_FIELDS = {"generator_id", "scale_factor", "output_format", "target", "options"}
 _LOAD_FIELDS = {
     "loader_id",
@@ -165,8 +168,13 @@ def validate_dataset_job(job: Mapping[str, Any]) -> None:
         for name in ("storage_options", "source_storage_options"):
             _object(load.get(name), f"load.{name}")
         validate_loader_options(loader_id, _object(load.get("options"), "load.options"))
-    if datagen is None and load is None:
-        raise DatasetJobError("A dataset job needs 'datagen', 'load' or both.")
+    verify = job.get("verify")
+    if datagen is None and load is None and verify is None:
+        raise DatasetJobError("A dataset job needs 'datagen', 'load', 'verify' or a combination.")
+    if verify is not None and datagen is not None and load is None:
+        raise DatasetJobError("'verify' checks loaded tables (with 'load') or an existing location (alone).")
+    if verify is not None:
+        _validate_verify(_object(verify, "verify"), datagen, load)
     if not isinstance(job.get("cleanup_generated", False), bool):
         raise DatasetJobError("'cleanup_generated' must be true or false.")
     if job.get("cleanup_generated") and (datagen is None or load is None):
@@ -223,6 +231,69 @@ def _write_manifest(manifest: Any, location: str, storage_options: Optional[Mapp
     return storage.join(location, MANIFEST_FILE)
 
 
+def _validate_verify(verify: Mapping[str, Any], datagen, load) -> None:
+    from .verification import FORMATS, VerificationError, _check_request
+
+    unknown = sorted(set(verify) - _VERIFY_FIELDS)
+    if unknown:
+        raise DatasetJobError(f"Unknown verify fields: {unknown}")
+    if load is not None:
+        derived = sorted(set(verify) & _VERIFY_DERIVED)
+        if derived:
+            raise DatasetJobError(f"With 'load', 'verify' checks the loaded tables; do not set {derived}.")
+        if "scale" in verify:
+            raise DatasetJobError("With 'load', the verify scale is the load/datagen scale; do not set it.")
+        benchmark_id = load.get("benchmark_id") or _generator_spec((datagen or {}).get("generator_id")).benchmark_id
+        output_format = "delta"
+        scale = load.get("scale") if datagen is None else datagen.get("scale_factor")
+    else:
+        if not isinstance(verify.get("location"), str) or not verify["location"]:
+            raise DatasetJobError("'verify.location' must be a local path or URI.")
+        benchmark_id = verify.get("benchmark_id")
+        output_format = verify.get("format", "parquet")
+        scale = verify.get("scale")
+        if output_format not in FORMATS:
+            raise DatasetJobError(f"'verify.format' must be one of: {', '.join(FORMATS)}.")
+        _object(verify.get("storage_options"), "verify.storage_options")
+    levels = verify.get("levels")
+    tables = verify.get("tables")
+    try:
+        _check_request(benchmark_id, output_format, scale, levels, tables)
+    except VerificationError as error:
+        raise DatasetJobError(f"verify: {error}") from error
+    if tables is not None:
+        from lakebench.dataset._resources import table_names
+
+        if not all(isinstance(t, str) for t in tables):
+            raise DatasetJobError("'verify.tables' must be a list of table names.")
+        unknown_tables = sorted(set(tables) - set(table_names(benchmark_id)))
+        if unknown_tables:
+            raise DatasetJobError(f"'verify.tables' names unknown {benchmark_id} tables: {', '.join(unknown_tables)}.")
+
+
+def _verify_request(job: Mapping[str, Any]) -> Dict[str, Any]:
+    """Arguments for `verify_dataset`: from the verify section, or derived from the load."""
+    verify, load, datagen = job["verify"], job.get("load"), job.get("datagen")
+    if load is None:
+        return {
+            "benchmark_id": verify["benchmark_id"],
+            "location": verify["location"],
+            "format": verify.get("format", "parquet"),
+            "scale": verify.get("scale"),
+            "tables": verify.get("tables"),
+            "levels": verify.get("levels"),
+        }
+    benchmark_id = load.get("benchmark_id") or _generator_spec((datagen or {}).get("generator_id")).benchmark_id
+    return {
+        "benchmark_id": benchmark_id,
+        "location": load["target"],
+        "format": "delta",
+        "scale": load.get("scale") if datagen is None else datagen.get("scale_factor"),
+        "tables": verify.get("tables") or load.get("tables"),
+        "levels": verify.get("levels"),
+    }
+
+
 def run_dataset_job(
     job: Mapping[str, Any],
     *,
@@ -243,10 +314,13 @@ def run_dataset_job(
     datagen = job.get("datagen")
     load = job.get("load")
     # Everything that can make the job invalid is checked before any data is generated.
-    source_storage = target_storage = None
+    source_storage = target_storage = verify_storage = None
     if load is not None:
         source_storage = resolve(load.get("source_storage_options") or {}) or None
         target_storage = resolve(load.get("storage_options") or {}) or None
+    verify = job.get("verify")
+    if verify is not None:
+        verify_storage = target_storage if load is not None else resolve(verify.get("storage_options") or {}) or None
     if job.get("cleanup_generated"):
         from lakebench.loaders import storage
 
@@ -349,7 +423,27 @@ def run_dataset_job(
             # The data was loaded and committed: report the leftover files, not a failed job.
             result["cleanup_error"] = f"{type(error).__name__}: {error}"
             event("cleanup", "failed", error=result["cleanup_error"])
+    if verify is not None and not cancelled():
+        from .verification import verify_dataset
+
+        request = _verify_request(job)
+        event("verify", "started", location=request["location"], format=request["format"])
+        try:
+            verification = verify_dataset(**request, storage_options=verify_storage)
+        except Exception as error:  # a validated request; an unexpected verifier fault
+            result["outcome"] = "failed"
+            result["failed_stage"] = "verify"
+            result["error"] = f"{type(error).__name__}: {error}"
+            event("verify", "failed", error=result["error"])
+            return result
+        result["verification"] = verification
+        event("verify", "completed", verification_status=verification["status"])
+    if datagen is None and load is None:
+        result["kind"] = "dataset_check"
     result["outcome"] = "cancelled" if cancelled() else "completed"
+    if result["outcome"] == "completed" and result.get("verification", {}).get("status", "passed") != "passed":
+        # The stages ran, but the dataset did not verify: exit 1, like a run with failed queries.
+        result["outcome"] = "completed_with_failures"
     if cancelled():
         result["cancel_reason"] = cancellation.reason
     return result

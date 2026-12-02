@@ -1,0 +1,108 @@
+"""Engine-independent dataset verification at a location (local path or s3://).
+
+`verify_dataset(benchmark_id, location, format=..., scale=..., storage_options=...)` runs the
+file-level checks of `lakebench.dataset.checks` (completeness, schema, row counts) and returns
+a ``lakebench.dataset_check/1`` document: one entry per check with per-table results, and an
+overall ``status``.
+
+- Parquet and native text: files under ``<location>/<table>/`` (Parquet footers, line counts).
+- Delta: each table's transaction log and latest snapshot (schema, and row counts from file
+  statistics or Parquet footers).
+- Iceberg: not verifiable yet (it arrives with the Iceberg loader); reported as such.
+
+Row counts are checked against the counts the benchmark defines at the *stated* scale; the
+scale is never inferred from paths.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Iterable, Mapping, Optional
+
+VERIFY_FORMAT = "lakebench.dataset_check/1"
+FORMATS = ("parquet", "native", "delta", "iceberg")
+LEVELS = ("completeness", "schema", "row_count")
+BENCHMARKS = ("tpch", "tpcds", "clickbench", "dbolympics")
+
+#: Overall status: failed > error > passed; ``not_verifiable`` when nothing could be checked.
+STATUSES = ("passed", "failed", "error", "not_verifiable")
+
+
+class VerificationError(ValueError):
+    """The request is invalid (unknown benchmark, format, level, table or scale)."""
+
+
+def _check_request(benchmark_id, format, scale, levels, tables) -> None:
+    if benchmark_id not in BENCHMARKS:
+        raise VerificationError(f"benchmark_id must be one of: {', '.join(BENCHMARKS)}.")
+    if format not in FORMATS:
+        raise VerificationError(f"format must be one of: {', '.join(FORMATS)}.")
+    if scale is not None and (
+        isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0
+    ):
+        raise VerificationError("scale must be a positive number (the scale the data was generated at).")
+    if levels is not None:
+        if isinstance(levels, str) or not list(levels):
+            raise VerificationError(f"levels must be a non-empty list of: {', '.join(LEVELS)}.")
+        unknown = sorted(set(levels) - set(LEVELS))
+        if unknown:
+            raise VerificationError(f"Unknown levels: {', '.join(unknown)}. Known: {', '.join(LEVELS)}.")
+    if tables is not None and (isinstance(tables, str) or not list(tables)):
+        raise VerificationError("tables must be a non-empty list of table names.")
+
+
+def overall_status(check_statuses: Iterable[str]) -> str:
+    statuses = set(check_statuses)
+    for status in ("failed", "error", "passed"):
+        if status in statuses:
+            return status
+    return "not_verifiable"
+
+
+def verify_dataset(
+    benchmark_id: str,
+    location: str,
+    *,
+    format: str = "parquet",
+    scale: Optional[float] = None,
+    tables: Optional[Iterable[str]] = None,
+    levels: Optional[Iterable[str]] = None,
+    storage_options: Optional[Mapping[str, Any]] = None,
+) -> dict:
+    """Verifies the dataset at ``location`` (one folder per table); never writes anything.
+
+    ``storage_options`` use delta-rs key names (``aws_region``, ``aws_endpoint_url``, ...).
+    Raises `VerificationError` for invalid requests; unreadable stores and tables are
+    reported per table as ``error``, never as passed.
+    """
+    from lakebench.dataset.checks import check_dataset_files
+
+    if not isinstance(location, str) or not location:
+        raise VerificationError("location must be a local path or URI.")
+    tables = None if tables is None else list(tables)
+    levels = None if levels is None else list(levels)
+    _check_request(benchmark_id, format, scale, levels, tables)
+    try:
+        results = check_dataset_files(
+            benchmark_id,
+            location,
+            scale,
+            format=format,
+            tables=tables,
+            storage_options=storage_options,
+            levels=levels,
+        )
+    except ValueError as error:  # unknown tables
+        raise VerificationError(str(error)) from error
+    checks = [result.to_dict() for result in results]
+    return {
+        "schema": VERIFY_FORMAT,
+        "benchmark_id": benchmark_id,
+        "location": location,
+        "format": format,
+        "scale": scale,
+        "tables": tables,
+        "levels": levels or list(LEVELS),
+        "status": overall_status(check["status"] for check in checks),
+        "checks": checks,
+    }

@@ -120,6 +120,7 @@ __all__ = [
     "validate_engine_config",
     "validate_generator_options",
     "validate_loader_options",
+    "verify_dataset",
 ]
 
 
@@ -212,6 +213,33 @@ def describe_queries(
 
     return _describe(
         benchmark_id, scale=scale, engine_id=engine_id, mode=mode, catalog=catalog, schema=schema, queries=queries
+    )
+
+
+def verify_dataset(
+    benchmark_id: str,
+    location: str,
+    *,
+    format: str = "parquet",
+    scale: float | None = None,
+    tables: Iterable[str] | None = None,
+    levels: Iterable[str] | None = None,
+    storage_options: Mapping[str, Any] | None = None,
+) -> dict:
+    """Engine-independent dataset checks at a local path or s3:// URI (`lakebench.dataset_check/1`).
+
+    See `lakebench_api.verification`.
+    """
+    from .verification import verify_dataset as _verify
+
+    return _verify(
+        benchmark_id,
+        location,
+        format=format,
+        scale=scale,
+        tables=tables,
+        levels=levels,
+        storage_options=storage_options,
     )
 
 
