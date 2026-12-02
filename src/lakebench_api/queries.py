@@ -226,10 +226,24 @@ def describe_queries(
             raise QueryError("A custom query set has one sequence: its manifest order ('as_listed').")
         return _describe_custom(benchmark_id, query_set, scale, engine_id, mode, catalog, schema, queries)
     benchmark_class = _benchmark_class(benchmark_id)
+    if queries is not None and not isinstance(queries, str):
+        queries = list(queries)  # iterated more than once below
+    explicit_list = queries is not None and not isinstance(queries, str) and queries != ["*"]
+    if sequence == "as_listed":
+        if not explicit_list:
+            raise QueryError("sequence 'as_listed' describes an explicit queries list; pass queries=[...].")
+        sequence = None
+    elif sequence is not None and explicit_list:
+        raise QueryError("Pass either sequence or an explicit queries list (described as listed), not both.")
     requested_mode = mode
+    streams = getattr(benchmark_class, "QUERY_STREAMS", ()) or ()
     mode, stream, sequence_id, sequence_note = _resolve_sequence(benchmark_class, benchmark_id, mode, sequence)
-    if sequence is not None and requested_mode not in ("query", mode):
-        raise QueryError(f"sequence {sequence!r} is a {mode} sequence, not {requested_mode}.")
+    if sequence is not None and requested_mode != mode:
+        if not streams and requested_mode in benchmark_class.MODE_REGISTRY:
+            # Without streams, power_test runs the registry order: 'query' describes it too.
+            mode = requested_mode
+        elif requested_mode != "query":
+            raise QueryError(f"sequence {sequence!r} is a {mode} sequence, not {requested_mode}.")
     if mode not in benchmark_class.MODE_REGISTRY:
         raise QueryError(f"{benchmark_id} has no {mode} mode.")
     scale = _check_scale(benchmark_id, scale)

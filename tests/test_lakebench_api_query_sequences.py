@@ -1,6 +1,7 @@
 """Query sequences: listed per benchmark, fetched with describe_queries(sequence=...)."""
 
 import json
+import os
 import subprocess
 import sys
 
@@ -102,3 +103,93 @@ def test_cli_writes_query_files_in_sequence_order(tmp_path):
     )  # fmt: skip
     assert len(list(source_only.glob("*.sql"))) == 43
     assert json.loads((source_only / "sequence.json").read_text())["files"][0]["rendered"] is False
+
+
+# --- review follow-ups ---------------------------------------------------------------
+
+
+def test_module_entry_point_writes_files(tmp_path):
+    out = tmp_path / "direct"
+    proc = subprocess.run(
+        [sys.executable, "-m", "lakebench_api.describe", "queries", "--benchmark", "tpch", "--scale", "1000",
+         "--output-dir", str(out)],
+        capture_output=True, text=True, timeout=300,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    assert len(list(out.glob("*.sql"))) == 22
+
+
+def test_returned_sequence_ids_round_trip_with_the_same_mode():
+    import lakebench_api as lb
+
+    for benchmark_id in ("clickbench", "dbolympics"):
+        first = lb.describe_queries(benchmark_id, mode="power_test", scale=1 if benchmark_id == "dbolympics" else None)
+        again = lb.describe_queries(
+            benchmark_id, mode="power_test", sequence=first.sequence_id, scale=first.generation_scale
+        )
+        assert (again.sequence_id, again.mode) == ("query", "power_test")
+    listed = lb.describe_queries("tpch", scale=1000, queries=["q2", "q1"])
+    assert listed.sequence_id == "as_listed"
+    assert lb.describe_queries("tpch", scale=1000, queries=["q2", "q1"], sequence="as_listed").queries == listed.queries
+
+
+def test_sequence_and_explicit_list_are_not_combined_silently():
+    import lakebench_api as lb
+    from lakebench_api.queries import QueryError
+
+    with pytest.raises(QueryError, match="not both"):
+        lb.describe_queries("tpcds", scale=1000, sequence="stream_7", queries=["q5", "q1"])
+    assert lb.describe_queries("tpcds", scale=1000, sequence="stream_7", queries=["*"]).sequence_id == "stream_7"
+    with pytest.raises(QueryError, match="explicit queries list"):
+        lb.describe_queries("tpch", sequence="as_listed")
+    generator = (name for name in ["q3", "q1"])
+    assert [q.query_id for q in lb.describe_queries("tpch", scale=1000, queries=generator).queries] == ["q3", "q1"]
+
+
+def _describe(*args):
+    return subprocess.run(
+        [sys.executable, "-m", "lakebench_api", "describe", *args], capture_output=True, text=True, timeout=300
+    )
+
+
+def test_output_dir_is_replaced_as_a_whole_and_protected(tmp_path):
+    out = tmp_path / "out"
+    assert (
+        _describe(
+            "queries", "--benchmark", "tpch", "--scale", "1000", "--sequence", "stream_7", "--output-dir", str(out)
+        ).returncode
+        == 0
+    )
+    first = sorted(p.name for p in out.glob("*.sql"))
+    assert (
+        _describe(
+            "queries", "--benchmark", "tpch", "--scale", "1000", "--sequence", "stream_3", "--output-dir", str(out)
+        ).returncode
+        == 0
+    )
+    second = sorted(p.name for p in out.glob("*.sql"))
+    assert len(second) == 22 and second != first  # no files left from stream 7
+    assert json.loads((out / "sequence.json").read_text())["sequence_id"] == "stream_3"
+    busy = tmp_path / "busy"
+    busy.mkdir()
+    (busy / "notes.txt").write_text("keep me")
+    proc = _describe("queries", "--benchmark", "tpch", "--output-dir", str(busy))
+    assert proc.returncode == 4 and "not empty" in proc.stderr and (busy / "notes.txt").exists()
+    assert not list(tmp_path.glob(".describe-queries-*"))  # no staging folder left behind
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="POSIX permissions, non-root")
+def test_unwritable_output_dir_is_an_output_error(tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        proc = _describe("queries", "--benchmark", "tpch", "--output-dir", str(locked / "out"))
+    finally:
+        locked.chmod(0o700)
+    assert proc.returncode == 5 and "Could not write output" in proc.stderr
+
+
+def test_query_only_flags_are_named_in_the_usage_error():
+    proc = _describe("benchmarks", "--output-dir", "x")
+    assert proc.returncode == 2 and "--output-dir" in proc.stderr and "--sequence" in proc.stderr

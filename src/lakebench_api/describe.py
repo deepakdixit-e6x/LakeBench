@@ -3,7 +3,8 @@
     python -m lakebench_api describe catalog [--images images.json] [--output FILE]
     python -m lakebench_api describe engines | benchmarks | generators | loaders | catalog-providers | qualification | dataset-checks
     python -m lakebench_api describe queries --benchmark tpch --scale 1000 [--engine e6data] [--mode power_test]
-        [--catalog C --schema S] [--query q1 --query q2]
+        [--catalog C --schema S] [--query q1 --query q2] [--sequence stream_7] [--query-set PATH]
+        [--output-dir DIR]   (NNN_<id>.sql per query plus sequence.json)
 
 Works in an installation with no engine extras (the base runner image): every section
 comes from the ``describe_*`` functions, which never import SDKs, connect or read
@@ -53,6 +54,62 @@ SECTIONS: dict[str, Callable[[], Any]] = {
 }
 
 
+class OutputDirectoryError(ValueError):
+    """The output directory holds files that are not a previous ``--output-dir`` result."""
+
+
+def write_query_files(document: Mapping[str, Any], directory: str) -> list[str]:
+    """Writes ``NNN_<id>.sql`` per query (rendered SQL if present, else source) and ``sequence.json``.
+
+    Files are written to a temporary folder next to ``directory`` and swapped in at the end, so
+    a failure leaves no partial result. ``directory`` must be new, empty, or a previous result
+    (it holds ``sequence.json``), which is replaced as a whole.
+    """
+    import shutil
+
+    target = os.path.abspath(directory)
+    if os.path.exists(target):
+        if not os.path.isdir(target):
+            raise OutputDirectoryError(f"{directory} is not a directory")
+        entries = os.listdir(target)
+        if entries and "sequence.json" not in entries:
+            raise OutputDirectoryError(f"{directory} is not empty and is not a previous --output-dir result")
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".describe-queries-", dir=parent)
+    try:
+        width = max(3, len(str(len(document["queries"]))))
+        written = []
+        for query in document["queries"]:
+            name = f"{query['position']:0{width}d}_{query['query_id']}.sql"
+            text = query["rendered_sql"] if query.get("rendered_sql") is not None else query["source_sql"]
+            with open(os.path.join(staging, name), "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text.rstrip("\n") + "\n")
+            written.append(name)
+        index = {key: value for key, value in document.items() if key != "queries"}
+        index["files"] = [
+            {
+                "file": name,
+                "query_id": query["query_id"],
+                "position": query["position"],
+                "progress": query.get("progress"),
+                "source_sha256": query["source_sha256"],
+                "rendered": query.get("rendered_sql") is not None,
+            }
+            for name, query in zip(written, document["queries"])
+        ]
+        with open(os.path.join(staging, "sequence.json"), "w", encoding="utf-8") as handle:
+            handle.write(dumps(index))
+        os.chmod(staging, 0o755)  # mkdtemp creates 0700; query files are not secret
+        if os.path.exists(target):
+            shutil.rmtree(target)  # empty, or a previous result (checked above)
+        os.replace(staging, target)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return written
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m lakebench_api describe",
@@ -88,7 +145,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not args.benchmark:
             parser.error("describe queries needs --benchmark.")
     elif any(getattr(args, name) is not None for name in query_flags) or args.mode != "query":
-        parser.error("--benchmark/--scale/--engine/--mode/--catalog/--schema/--query apply to 'queries' only.")
+        parser.error(
+            "--benchmark/--scale/--engine/--mode/--catalog/--schema/--query/--query-set/--sequence/--output-dir "
+            "apply to 'queries' only."
+        )
 
     if args.images and args.what != "catalog":
         parser.error("--images applies to 'catalog' only.")
@@ -114,13 +174,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 query_set=args.query_set,
                 sequence=args.sequence,
             ).to_dict()
-            if args.output_dir:
-                write_query_files(document, args.output_dir)
         else:
             document = SECTIONS[args.what]()
     except (OSError, ValueError) as error:  # ValueError: bad JSON, bad UTF-8, ServiceCatalogError
         print(f"Invalid input: {error}", file=sys.stderr)
         return EXIT_INVALID_INPUT
+
+    if args.what == "queries" and args.output_dir:
+        try:
+            write_query_files(document, args.output_dir)
+        except OutputDirectoryError as error:
+            print(f"Invalid input: {error}", file=sys.stderr)
+            return EXIT_INVALID_INPUT
+        except OSError as error:
+            print(f"Could not write output: {error}", file=sys.stderr)
+            return EXIT_OUTPUT_ERROR
 
     text = dumps(document)
     if args.output:
@@ -157,31 +225,3 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 if __name__ == "__main__":  # pragma: no cover
     sys.exit(main())
-
-
-def write_query_files(document: Mapping[str, Any], directory: str) -> list[str]:
-    """Writes ``NNN_<id>.sql`` per query (rendered SQL if present, else source) and ``sequence.json``."""
-    os.makedirs(directory, exist_ok=True)
-    width = max(3, len(str(len(document["queries"]))))
-    written = []
-    for query in document["queries"]:
-        name = f"{query['position']:0{width}d}_{query['query_id']}.sql"
-        text = query["rendered_sql"] if query.get("rendered_sql") is not None else query["source_sql"]
-        with open(os.path.join(directory, name), "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text.rstrip("\n") + "\n")
-        written.append(name)
-    index = {key: value for key, value in document.items() if key != "queries"}
-    index["files"] = [
-        {
-            "file": name,
-            "query_id": query["query_id"],
-            "position": query["position"],
-            "progress": query.get("progress"),
-            "source_sha256": query["source_sha256"],
-            "rendered": query.get("rendered_sql") is not None,
-        }
-        for name, query in zip(written, document["queries"])
-    ]
-    with open(os.path.join(directory, "sequence.json"), "w", encoding="utf-8") as handle:
-        handle.write(dumps(index))
-    return written
