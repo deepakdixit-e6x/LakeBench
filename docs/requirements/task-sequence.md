@@ -177,3 +177,4 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-02: release v2.2.0-e6.5 prepared (verify_dataset and verify jobs).
 - 2026-12-02: custom query sets (`lakebench.query_set/1`, ADR-0005): validate, preview and run with SQLGlot rendering.
 - 2026-12-02: release v2.2.0-e6.6 prepared (custom query sets).
+- 2026-12-02: query sequences (`query`, `stream_<n>`) listed per benchmark and fetchable via `describe_queries(sequence=)` / `--output-dir`.

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from ..descriptors import BenchmarkDescriptor, ScaleRange
 from ..registry import BenchmarkSpec
-from ._common import build_with_kwargs, resource_set_hash, sql_files
+from ._common import build_with_kwargs, query_sequences, resource_set_hash, sql_files
 from ._generators import generator_descriptors
 
 RESOURCES = "lakebench.benchmarks.dbolympics.resources"
@@ -34,6 +34,7 @@ def describe(benchmark_class: type) -> BenchmarkDescriptor:
         reference_scales=tuple(manifest["reference_scales"]),
         workload_modes=tuple(benchmark_class.MODE_REGISTRY),
         generators=generator_descriptors("dbolympics"),
+        query_sequences=query_sequences(benchmark_class),
     )
 
 

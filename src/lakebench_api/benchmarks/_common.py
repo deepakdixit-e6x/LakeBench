@@ -14,7 +14,7 @@ import importlib.resources
 from functools import lru_cache
 from typing import Iterable
 
-from ..descriptors import BenchmarkDescriptor, ScaleRange
+from ..descriptors import STREAM_PARAMETERS_NOTE, BenchmarkDescriptor, QuerySequence, ScaleRange
 from ._generators import generator_descriptors
 
 #: TPC data generators accept any scale factor greater than zero.
@@ -80,6 +80,7 @@ def describe_load_and_query(
         reference_scales=tuple(reference_scales),
         workload_modes=tuple(benchmark_class.MODE_REGISTRY),
         generators=generator_descriptors(benchmark_id),
+        query_sequences=query_sequences(benchmark_class),
     )
 
 
@@ -93,3 +94,40 @@ def build_with_kwargs(benchmark_class: type, engine, config):
             kind="benchmark",
         )
     return benchmark_class(engine=engine, **config)
+
+
+def query_sequences(benchmark_class: type) -> tuple[QuerySequence, ...]:
+    """``query`` (registry order) plus one sequence per stored power-test stream."""
+    registry = len(benchmark_class.QUERY_REGISTRY)
+    streams = getattr(benchmark_class, "QUERY_STREAMS", ()) or ()
+    power_stream = getattr(benchmark_class, "POWER_TEST_STREAM", None)
+    same_order = "" if streams else "; power_test runs the same order"
+    sequences = [
+        QuerySequence(
+            sequence_id="query",
+            mode="query",
+            stream=None,
+            query_count=registry,
+            runnable=True,
+            description=f"All queries in registry order (q1..qN){same_order}.",
+        )
+    ]
+    for number in range(len(streams)):
+        plan = benchmark_class._query_plan_for_stream(number)
+        runnable = number == power_stream
+        description = f"Official TPC stream {number} order ({len(streams[number])} templates)."
+        if runnable:
+            description += " The order power_test runs."
+        else:
+            description += " " + STREAM_PARAMETERS_NOTE
+        sequences.append(
+            QuerySequence(
+                sequence_id=f"stream_{number}",
+                mode="power_test",
+                stream=number,
+                query_count=len(plan),
+                runnable=runnable,
+                description=description,
+            )
+        )
+    return tuple(sequences)

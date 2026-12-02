@@ -278,6 +278,31 @@ class LoaderDescriptor(_Serializable):
         return cls(**values)
 
 
+STREAM_PARAMETERS_NOTE = (
+    "Order of the official TPC stream; the query text is the stored stream 0 output, so substitution "
+    "parameters are stream 0's (official stream N SQL also differs in parameters)."
+)
+
+
+@dataclass(frozen=True)
+class QuerySequence(_Serializable):
+    """One query sequence of a benchmark: an order of its queries that can be listed and fetched."""
+
+    #: ``query`` (registry order 1..N) or ``stream_<n>`` (official power-test stream order).
+    sequence_id: str
+    mode: str
+    #: TPC stream number for stream sequences; None for registry order.
+    stream: int | None
+    query_count: int
+    #: Whether a benchmark run executes this sequence (the runner's power_test uses stream 0).
+    runnable: bool
+    description: str
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> QuerySequence:
+        return cls(**_known(cls, data))
+
+
 @dataclass(frozen=True)
 class BenchmarkDescriptor(_Serializable):
     benchmark_id: str
@@ -301,6 +326,9 @@ class BenchmarkDescriptor(_Serializable):
     #: Data generators for the benchmark, engine-independent. Added compatibly in
     #: descriptor version 1: absent in older descriptors.
     generators: tuple[GeneratorDescriptor, ...] = ()
+    #: Query sequences that can be listed and fetched (`describe_queries(sequence=...)`).
+    #: Added compatibly in descriptor version 1.
+    query_sequences: tuple[QuerySequence, ...] = ()
     descriptor_version: int = DESCRIPTOR_VERSION
 
     @classmethod
@@ -312,6 +340,7 @@ class BenchmarkDescriptor(_Serializable):
         if values.get("generation_scales") is not None:
             values["generation_scales"] = ScaleRange.from_dict(values["generation_scales"])
         values["generators"] = tuple(GeneratorDescriptor.from_dict(item) for item in values.get("generators", ()))
+        values["query_sequences"] = tuple(QuerySequence.from_dict(item) for item in values.get("query_sequences", ()))
         return cls(**values)
 
 
@@ -361,6 +390,12 @@ class QuerySetDescriptor(_Serializable):
     #: How the stored queries were produced (generator, version, seed, stream, hashes) or sourced.
     provenance: dict[str, Any] = field(hash=False)
     queries: tuple[QueryDescriptor, ...] = ()
+    #: The sequence described (``query``, ``stream_<n>``, or ``as_listed`` for custom sets/lists).
+    sequence_id: str | None = None
+    #: TPC stream number of the order, when a stream order was described.
+    stream: int | None = None
+    #: Caveats about the sequence (e.g. stream N order with stream 0 parameters).
+    sequence_note: str | None = None
     descriptor_version: int = DESCRIPTOR_VERSION
 
     @classmethod

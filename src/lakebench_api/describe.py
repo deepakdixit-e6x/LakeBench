@@ -20,7 +20,7 @@ import json
 import os
 import sys
 import tempfile
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from . import (
     describe_benchmarks,
@@ -75,9 +75,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     queries.add_argument("--schema", help="Schema to qualify table names with when rendering.")
     queries.add_argument("--query", action="append", help="Only this query ID (repeatable).")
     queries.add_argument("--query-set", help="A custom query set (folder or zip) instead of the built-in queries.")
+    queries.add_argument("--sequence", help="A query sequence id (query, stream_<n>; see describe benchmarks).")
+    queries.add_argument(
+        "--output-dir",
+        help="Also write one .sql file per query (NNN_<id>.sql, rendered SQL when --engine is given) and "
+        "sequence.json to this folder.",
+    )
     args = parser.parse_args(argv)
 
-    query_flags = ("benchmark", "scale", "engine", "catalog", "schema", "query", "query_set")
+    query_flags = ("benchmark", "scale", "engine", "catalog", "schema", "query", "query_set", "sequence", "output_dir")
     if args.what == "queries":
         if not args.benchmark:
             parser.error("describe queries needs --benchmark.")
@@ -106,7 +112,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 schema=args.schema,
                 queries=args.query,
                 query_set=args.query_set,
+                sequence=args.sequence,
             ).to_dict()
+            if args.output_dir:
+                write_query_files(document, args.output_dir)
         else:
             document = SECTIONS[args.what]()
     except (OSError, ValueError) as error:  # ValueError: bad JSON, bad UTF-8, ServiceCatalogError
@@ -148,3 +157,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 if __name__ == "__main__":  # pragma: no cover
     sys.exit(main())
+
+
+def write_query_files(document: Mapping[str, Any], directory: str) -> list[str]:
+    """Writes ``NNN_<id>.sql`` per query (rendered SQL if present, else source) and ``sequence.json``."""
+    os.makedirs(directory, exist_ok=True)
+    width = max(3, len(str(len(document["queries"]))))
+    written = []
+    for query in document["queries"]:
+        name = f"{query['position']:0{width}d}_{query['query_id']}.sql"
+        text = query["rendered_sql"] if query.get("rendered_sql") is not None else query["source_sql"]
+        with open(os.path.join(directory, name), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text.rstrip("\n") + "\n")
+        written.append(name)
+    index = {key: value for key, value in document.items() if key != "queries"}
+    index["files"] = [
+        {
+            "file": name,
+            "query_id": query["query_id"],
+            "position": query["position"],
+            "progress": query.get("progress"),
+            "source_sha256": query["source_sha256"],
+            "rendered": query.get("rendered_sql") is not None,
+        }
+        for name, query in zip(written, document["queries"])
+    ]
+    with open(os.path.join(directory, "sequence.json"), "w", encoding="utf-8") as handle:
+        handle.write(dumps(index))
+    return written
