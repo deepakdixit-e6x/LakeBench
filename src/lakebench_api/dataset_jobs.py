@@ -471,6 +471,10 @@ def run_dataset_job(
         result["outcome"] = "completed_with_failures"
     elif verified == "not_verifiable":
         result["warning"] = "no requested check applies to this dataset (status not_verifiable)"
+    if result.get("verification", {}).get("warnings"):
+        # Surfaced at the top so callers that read only outcome/exit codes still see them.
+        result["warnings"] = list(result["verification"]["warnings"])
+        result.setdefault("warning", "the dataset verified with schema warnings (status passed_with_warnings)")
     if cancelled():
         result["cancel_reason"] = cancellation.reason
     return result

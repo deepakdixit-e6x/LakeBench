@@ -121,5 +121,9 @@ a dataset that does not verify exits 1.
 `verify_dataset` and verify jobs take `schema_policy`: `"warn"` (default) reports schema
 differences as warnings (overall `passed_with_warnings`, exit 0) while keeping the schema
 check's per-table evidence (`enforced: false`); `"fail"` keeps the earlier strict behaviour.
-Completeness and row counts are always enforced. Requested by the user so datasets with the
-right tables and rows but differently typed or extra columns are usable.
+Only real schema differences (missing/extra columns, type differences, files that disagree)
+are relaxed: missing tables, unreadable data and wrong row counts are always enforced, also when
+only the schema level is requested. The document format becomes `lakebench.dataset_check/2`
+(new status and fields); verify jobs also put `warnings` at the top of the job result. Requested
+by the user so datasets with the right tables and rows but differently typed or extra columns
+are usable.

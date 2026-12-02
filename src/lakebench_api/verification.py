@@ -2,7 +2,7 @@
 
 `verify_dataset(benchmark_id, location, format=..., scale=..., storage_options=...)` runs the
 file-level checks of `lakebench.dataset.checks` (completeness, schema, row counts) and returns
-a ``lakebench.dataset_check/1`` document: one entry per check with per-table results, and an
+a ``lakebench.dataset_check/2`` document: one entry per check with per-table results, and an
 overall ``status``.
 
 - Parquet and native text: files under ``<location>/<table>/`` (Parquet footers, line counts).
@@ -20,7 +20,9 @@ from __future__ import annotations
 import math
 from typing import Any, Iterable, Mapping, Optional
 
-VERIFY_FORMAT = "lakebench.dataset_check/1"
+#: Version 2 adds the ``passed_with_warnings`` status and the ``schema_policy``/``warnings``/
+#: ``enforced`` fields (schema differences warn by default).
+VERIFY_FORMAT = "lakebench.dataset_check/2"
 FORMATS = ("parquet", "native", "delta", "iceberg")
 LEVELS = ("completeness", "schema", "row_count")
 BENCHMARKS = ("tpch", "tpcds", "clickbench", "dbolympics")
@@ -90,22 +92,46 @@ def _schema_warnings(check: dict) -> list[str]:
     return lines
 
 
+#: Table-level details that make a FAILED schema result a schema difference (relaxable).
+_SCHEMA_DIFFERENCES = ("missing_columns", "extra_columns", "type_mismatches", "inconsistent_files")
+
+
+def _is_schema_difference(table: Mapping[str, Any]) -> bool:
+    return table["status"] == "failed" and any(table["details"].get(key) for key in _SCHEMA_DIFFERENCES)
+
+
 def apply_schema_policy(checks: list[dict], schema_policy: str) -> tuple[str, list[str]]:
-    """Marks the schema check enforced or not; returns ``(overall status, warnings)``."""
+    """Marks schema checks enforced or not; returns ``(overall status, warnings)``.
+
+    Under ``warn`` only real schema differences (missing/extra columns, type differences,
+    files that disagree) are relaxed. A table that is missing, unreadable or not a table of
+    the format keeps its ``failed``/``error`` status and decides the overall status.
+    """
     warnings: list[str] = []
     effective = []
     for check in checks:
-        if check["level"] == "schema":
-            check["enforced"] = schema_policy == "fail"
-            if schema_policy == "warn" and check["status"] == "failed":
-                warnings = _schema_warnings(check)
-                effective.append("passed")
-                continue
-        effective.append(check["status"])
+        if check["level"] != "schema":
+            effective.append(check["status"])
+            continue
+        check["enforced"] = schema_policy == "fail"
+        if schema_policy == "fail":
+            effective.append(check["status"])
+            continue
+        relaxed = [table for table in check["tables"] if _is_schema_difference(table)]
+        warnings.extend(_schema_warnings({"tables": relaxed}))
+        remaining = ["passed" if _is_schema_difference(table) else table["status"] for table in check["tables"]]
+        effective.append(_aggregate(remaining) if remaining else check["status"])
     status = overall_status(effective)
     if warnings and status in ("passed", "not_verifiable"):
         status = "passed_with_warnings"
     return status, warnings
+
+
+def _aggregate(statuses: Iterable[str]) -> str:
+    """Per-check roll-up, as in `lakebench.dataset.checks.aggregate_status`."""
+    from lakebench.dataset.checks import aggregate_status
+
+    return aggregate_status(statuses)
 
 
 def verify_dataset(

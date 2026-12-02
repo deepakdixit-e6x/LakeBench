@@ -292,7 +292,7 @@ def verify_dataset(
     schema_policy: str = "warn",
     metadata_locations: Mapping[str, str] | None = None,
 ) -> dict:
-    """Engine-independent dataset checks at a local path or s3:// URI (`lakebench.dataset_check/1`).
+    """Engine-independent dataset checks at a local path or s3:// URI (`lakebench.dataset_check/2`).
 
     See `lakebench_api.verification`.
     """

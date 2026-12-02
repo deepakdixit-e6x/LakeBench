@@ -150,7 +150,7 @@ on a local path or `s3://` URI without an engine:
 | `delta` | transaction log has commits and the latest snapshot is readable | latest snapshot schema (canonical types compared) | snapshot file statistics, else footers |
 | `iceberg` | latest metadata file with a readable current snapshot | table schema (canonical types compared) | snapshot summary `total-records` (error with delete files) |
 
-The result (`lakebench.dataset_check/1`) has a per-check, per-table outcome and an overall
+The result (`lakebench.dataset_check/2`) has a per-check, per-table outcome and an overall
 `status`: `failed` if any enforced check failed, else `error` if any table could not be read, else
 `passed`; `not_verifiable` when no check applied.
 
