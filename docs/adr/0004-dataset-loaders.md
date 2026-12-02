@@ -106,3 +106,32 @@ image with a TPC-H SF0.01 generate-and-load job.
   `validate_loader_options()`, `describe loaders`) and the service catalog lists them.
 - Next: runner job types `datagen` and `load`; the Iceberg loader; migrating dbOlympics
   `prepare_delta_tables` onto the Delta loader; optional registration.
+
+## Addendum (2026-12-02): Iceberg loader and verification
+
+- **`pyiceberg` loader** (extra `iceberg`, `pyiceberg[pyarrow,sql-sqlite]==0.12.0`): LakeBench
+  streams Parquet data files with Iceberg field IDs (from pyiceberg's schema mapping) under
+  `<table>/data/`, rolling at `target_file_size`, then registers them with `add_files` in one
+  snapshot. A throwaway local SQLite catalog is used only while writing; each table is
+  published by its metadata location, recorded in the manifest extension
+  `lakebench.load.iceberg_metadata_locations` (engines read it directly, e.g. DuckDB
+  `iceberg_scan`, or register it). Options: `mode`, `target_file_size`, `compression`,
+  `compression_level`, `max_row_group_size`, `format_version` (1/2), `properties`, `batch_rows`.
+  No partitioning (files are registered as written). Batches are buffered into row groups of
+  `max_row_group_size` rows (default 1,048,576, like delta-rs). `error` refuses a non-empty
+  folder; `overwrite` replaces only an Iceberg table (a folder with other content, e.g. a Delta
+  table, is refused) and, unlike Delta, the old table is gone if the write fails. A failed load
+  closes its files (S3 uploads aborted) and removes only what it wrote. `properties` may not set
+  `format-version` or `write.*` (LakeBench writes the files). Local paths containing `#` or `?`
+  are refused (pyiceberg treats them as URI fragments/queries).
+- Iceberg has no 8/16-bit integers: they are written as 32-bit `int` (type checks treat integer
+  widths as one family).
+- **Verification**: `format="iceberg"` reads each table's current metadata: the location a load
+  published when known (verify after load, `verify_manifest`, `metadata_locations=`), else
+  `version-hint.text`, else the highest-numbered `metadata/*.metadata.json`
+  (completeness: a readable current snapshot; schema: the table schema; row counts: the
+  snapshot summary `total-records`, or manifest file counts). Snapshots with position or
+  equality delete files report an `error` row count, as Delta tables with deletion vectors do.
+- **One dataset image** carries both loaders (`DATASET_EXTRAS="delta iceberg"`); the release
+  smoke test generates TPC-H SF0.01, loads it as Delta and as Iceberg, and verifies both, before
+  pushing the image.

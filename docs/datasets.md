@@ -103,7 +103,9 @@ the published JSON Schema and rejects options that do not apply to the output fo
 ## Loaders: generated files to tables (ADR-0004)
 
 Loaders are engine-independent: they read a generated dataset (one folder per table) and
-write each table in a format. `delta_rs` (Delta via delta-rs, extra `delta`) is the first.
+write each table in a format: `delta_rs` (Delta via delta-rs, extra `delta`) or `pyiceberg`
+(Iceberg via pyiceberg, extra `iceberg`; see ADR-0004 addendum). Iceberg tables are published
+by metadata location (`extensions["lakebench.load"]["iceberg_metadata_locations"]`).
 
 ```python
 from lakebench.loaders import load_dataset
@@ -146,7 +148,7 @@ on a local path or `s3://` URI without an engine:
 | `parquet` | data files in every table folder (dbOlympics: each period once) | every file footer vs the canonical schema | footers |
 | `native` | data files present | not applicable (untyped) | line counts |
 | `delta` | transaction log has commits and the latest snapshot is readable | latest snapshot schema (canonical types compared) | snapshot file statistics, else footers |
-| `iceberg` | not verifiable yet | not verifiable yet | not verifiable yet |
+| `iceberg` | latest metadata file with a readable current snapshot | table schema (canonical types compared) | snapshot summary `total-records` (error with delete files) |
 
 The result (`lakebench.dataset_check/1`) has a per-check, per-table outcome and an overall
 `status`: `failed` if any check failed, else `error` if any table could not be read, else

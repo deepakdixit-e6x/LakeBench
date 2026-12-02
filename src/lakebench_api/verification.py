@@ -8,7 +8,8 @@ overall ``status``.
 - Parquet and native text: files under ``<location>/<table>/`` (Parquet footers, line counts).
 - Delta: each table's transaction log and latest snapshot (schema, and row counts from file
   statistics or Parquet footers).
-- Iceberg: not verifiable yet (it arrives with the Iceberg loader); reported as such.
+- Iceberg: each table's latest ``metadata/*.metadata.json`` and current snapshot (schema, and
+  row counts from the snapshot summary; snapshots with delete files report an error).
 
 Row counts are checked against the counts the benchmark defines at the *stated* scale; the
 scale is never inferred from paths.
@@ -70,9 +71,12 @@ def verify_dataset(
     tables: Optional[Iterable[str]] = None,
     levels: Optional[Iterable[str]] = None,
     storage_options: Optional[Mapping[str, Any]] = None,
+    metadata_locations: Optional[Mapping[str, str]] = None,
 ) -> dict:
     """Verifies the dataset at ``location`` (one folder per table); never writes anything.
 
+    ``metadata_locations`` (Iceberg, ``{table: metadata URI}``, e.g. from a load manifest's
+    ``iceberg_metadata_locations``) pins the metadata file to verify per table.
     ``storage_options`` use delta-rs key names (``aws_region``, ``aws_endpoint_url``, ...).
     Raises `VerificationError` for invalid requests; unreadable stores and tables are
     reported per table as ``error``, never as passed.
@@ -93,6 +97,7 @@ def verify_dataset(
             tables=tables,
             storage_options=storage_options,
             levels=levels,
+            metadata_locations=metadata_locations,
         )
     except ValueError as error:  # unknown tables
         raise VerificationError(str(error)) from error

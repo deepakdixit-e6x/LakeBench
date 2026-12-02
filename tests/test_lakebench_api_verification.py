@@ -74,14 +74,14 @@ def test_wrong_rows_columns_and_missing_tables_fail(tmp_path):
     assert full["checks"][0]["summary"]["failed"] == 6
 
 
-def test_levels_select_checks_and_iceberg_is_not_verifiable(tmp_path):
+def test_levels_select_checks_and_a_parquet_folder_is_not_iceberg(tmp_path):
     import lakebench_api as lb
 
     _parquet_dataset(tmp_path)
     only = lb.verify_dataset("tpch", str(tmp_path), tables=["region"], levels=["row_count"], scale=1)
     assert [c["check"] for c in only["checks"]] == ["files.row_count"]
     iceberg = lb.verify_dataset("tpch", str(tmp_path), format="iceberg", tables=["region"])
-    assert iceberg["status"] == "not_verifiable"
+    assert iceberg["status"] in ("failed", "error")
     assert "Iceberg" in iceberg["checks"][0]["tables"][0]["details"]["reason"]
 
 
@@ -247,7 +247,6 @@ def test_cli_exit_codes(tmp_path):
         {"benchmark_id": "tpch", "location": "/x", "levels": 5},
         {"benchmark_id": "tpch", "location": "/x", "tables": 5},
         {"benchmark_id": "tpch", "location": "/x", "levels": [["a"]]},
-        {"benchmark_id": "tpch", "location": "/x", "format": "iceberg"},
     ],
 )
 def test_malformed_verify_sections_are_invalid_jobs(verify):

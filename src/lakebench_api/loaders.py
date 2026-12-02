@@ -9,8 +9,9 @@ from typing import Any, Mapping
 from .config_schema import ConfigField, ConfigSchema
 from .descriptors import LoaderBenchmarkSupport, LoaderDescriptor
 
-#: The writer version this build pins (pyproject `delta` extra).
+#: The writer versions this build pins (pyproject `delta` and `iceberg` extras).
 DELTALAKE_PIN = "1.6.2"
+PYICEBERG_PIN = "0.12.0"
 #: Benchmarks with built-in table sources (`lakebench.loaders.sources`).
 LOADABLE_BENCHMARKS = ("clickbench", "dbolympics", "tpcds", "tpch")
 CLICKBENCH_TRANSFORMS = (
@@ -67,6 +68,54 @@ DELTA_OPTIONS = ConfigSchema(
 )
 
 
+ICEBERG_OPTIONS = ConfigSchema(
+    schema_version=1,
+    fields=(
+        ConfigField(
+            "mode",
+            "string",
+            enum=("error", "overwrite"),
+            default="error",
+            description="'error' refuses an existing table; 'overwrite' deletes the table folder and rewrites it.",
+        ),
+        ConfigField(
+            "target_file_size",
+            "integer",
+            minimum=1,
+            description="Bytes per data file before a new file starts (default 512 MiB).",
+        ),
+        ConfigField(
+            "compression",
+            "string",
+            enum=("UNCOMPRESSED", "SNAPPY", "GZIP", "BROTLI", "LZ4", "ZSTD"),
+            default="ZSTD",
+            description="Parquet compression codec of the data files.",
+        ),
+        ConfigField(
+            "compression_level",
+            "integer",
+            minimum=0,
+            maximum=22,
+            description="Codec level: ZSTD 1-22, GZIP 0-9, BROTLI 0-11; other codecs take no level.",
+        ),
+        ConfigField("max_row_group_size", "integer", minimum=1, description="Maximum rows per Parquet row group."),
+        ConfigField("format_version", "integer", enum=(1, 2), default=2, description="Iceberg table format version."),
+        ConfigField(
+            "properties",
+            "object",
+            value_types=("string",),
+            description='Iceberg table properties, e.g. {"read.split.target-size": "134217728"}.',
+        ),
+        ConfigField(
+            "batch_rows",
+            "integer",
+            minimum=1,
+            description="Rows per streamed batch (memory use), default 65536.",
+        ),
+    ),
+)
+
+
 @dataclass(frozen=True)
 class LoaderSpec:
     loader_id: str
@@ -93,7 +142,18 @@ LOADERS: dict[str, LoaderSpec] = {
         required_modules=("deltalake", "pyarrow"),
         writer="deltalake",
         writer_pin=DELTALAKE_PIN,
-    )
+    ),
+    "pyiceberg": LoaderSpec(
+        loader_id="pyiceberg",
+        display_name="Apache Iceberg (pyiceberg)",
+        output_format="iceberg",
+        options=ICEBERG_OPTIONS,
+        install_extra="iceberg",
+        # The throwaway write catalog is pyiceberg's SQLite catalog (sqlalchemy).
+        required_modules=("pyiceberg", "pyarrow", "sqlalchemy"),
+        writer="pyiceberg",
+        writer_pin=PYICEBERG_PIN,
+    ),
 }
 
 
@@ -134,7 +194,10 @@ def validate_options(loader_id: str, options: Mapping[str, Any]) -> None:
     if spec is None:
         raise KeyError(f"Unknown loader '{loader_id}'. Known: {', '.join(sorted(LOADERS))}.")
     spec.options.validate(options, engine_id=loader_id, schema_id=spec.options_schema_id, kind="loader")
-    from lakebench.loaders.delta import check_compression_level
+    if spec.output_format == "iceberg":
+        from lakebench.loaders.iceberg import check_compression_level
+    else:
+        from lakebench.loaders.delta import check_compression_level
 
     partition_by = options.get("partition_by") or {}
     issues = []

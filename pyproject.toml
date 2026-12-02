@@ -83,6 +83,9 @@ fabricwarehouse = ["lakebench[fabric_data_warehouse]"]
 # Engine-independent dataset loaders (`lakebench.loaders`, ADR-0004): Delta via delta-rs.
 # Same pins as the engine extras that already use deltalake.
 delta = ["deltalake==1.6.2; python_version >= '3.10'", "pyarrow>=16.0.0; python_version >= '3.10'"]
+# Iceberg loader (ADR-0004): pyiceberg writes tables; the SQLite catalog is a local, throwaway
+# write catalog (tables are published by metadata location, no catalog service needed).
+iceberg = ["pyiceberg[pyarrow,sql-sqlite]==0.12.0; python_version >= '3.10'", "pyarrow>=16.0.0; python_version >= '3.10'"]
 # Configuration validation for the service-facing `lakebench_api` package (Python >= 3.10).
 api = ["jsonschema>=4.17; python_version >= '3.10'"]
 

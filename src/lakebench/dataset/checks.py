@@ -424,6 +424,7 @@ def check_completeness(
     tables: Optional[Iterable[str]] = None,
     table_locations: Optional[Mapping[str, str]] = None,
     storage_options: Optional[Mapping[str, Any]] = None,
+    metadata_locations: Optional[Mapping[str, str]] = None,
 ) -> CheckResult:
     """
     Every required table has data in its folder; dbOlympics has each period exactly once.
@@ -434,14 +435,14 @@ def check_completeness(
     have commits and its latest snapshot must be readable.
     """
     names, scope = _scope(benchmark_id, tables)
-    method = "delta_log" if format == "delta" else "directory_listing"
+    method = {"delta": "delta_log", "iceberg": "iceberg_metadata"}.get(format, "directory_listing")
     details = _file_details(benchmark_id, format, location, scope, table_locations)
     no_layout = _no_native_layout(benchmark_id, format)
     if no_layout:
         return _whole_check(
             "files.completeness", COMPLETENESS, FILES, method, names, NOT_APPLICABLE, no_layout, **details
         )
-    if format not in ("parquet", "native", "delta"):
+    if format not in ("parquet", "native", "delta", "iceberg"):
         return _whole_check(
             "files.completeness", COMPLETENESS, FILES, method, names, NOT_APPLICABLE, _unsupported(format), **details
         )
@@ -451,6 +452,9 @@ def check_completeness(
         where = wheres[table]
         if format == "delta":
             results.append(_delta_completeness(table, where))
+            continue
+        if format == "iceberg":
+            results.append(_iceberg_completeness(table, where, (metadata_locations or {}).get(table)))
             continue
         files, failure = _files_or_failure(benchmark_id, table, where, format)
         if failure is not None:
@@ -475,8 +479,6 @@ def check_completeness(
 
 
 def _unsupported(format: str) -> str:
-    if format == "iceberg":
-        return "Iceberg datasets are verified once the Iceberg loader exists; inspect through an engine"
     return f"no file layout defined for {format}; inspect through an engine"
 
 
@@ -508,6 +510,176 @@ def _delta_completeness(table: str, where: _TableLocation) -> TableResult:
     except Exception:  # file listing is informative only
         pass
     return TableResult(table, PASSED, info)
+
+
+ICEBERG_EXTRA_REASON = "Iceberg checks need the pyiceberg package (pip install lakebench[iceberg])"
+ICEBERG_DELETES_REASON = (
+    "the snapshot has delete files, which these file statistics do not apply; inspect the row count through an engine"
+)
+
+
+def _iceberg_metadata_files(where: _TableLocation) -> List[str]:
+    """Metadata files under ``<table>/metadata``, oldest first (by version number, then name)."""
+    import re
+
+    import pyarrow.fs as pafs
+
+    pattern = re.compile(r"^(?:v)?(\d+)(?:-[^/]*)?\.metadata\.json$")
+    entries = where.filesystem.get_file_info(
+        pafs.FileSelector(where.path.rstrip("/") + "/metadata", allow_not_found=True)
+    )
+    found = []
+    for entry in entries:
+        match = pattern.match(entry.base_name)
+        if entry.type == pafs.FileType.File and match:
+            found.append((int(match.group(1)), entry.base_name, entry.path))
+    return [path for _, _, path in sorted(found)]
+
+
+def _iceberg_table(where: _TableLocation, metadata_path: str):
+    from pyiceberg.table import StaticTable
+
+    from ..loaders import storage
+    from ..loaders.iceberg import pyiceberg_properties
+
+    if storage.is_local(where.uri):
+        if any(char in metadata_path for char in "#?"):
+            raise ValueError("pyiceberg cannot read Iceberg metadata at a local path containing '#' or '?'")
+        uri = "file://" + metadata_path
+    else:
+        uri = f"{storage.scheme(where.uri)}://{metadata_path}"
+    return StaticTable.from_metadata(uri, properties=pyiceberg_properties(where.uri, where.storage_options))
+
+
+def _published_metadata_path(where: _TableLocation, published: Optional[str]) -> Optional[str]:
+    """``published`` (a metadata URI) as a path in the table's filesystem, or None."""
+    if not published:
+        return None
+    from urllib.parse import unquote, urlparse
+
+    parsed = urlparse(published)
+    if parsed.scheme in ("", "file"):
+        return unquote(parsed.path) if "%" in parsed.path and parsed.scheme == "file" else parsed.path
+    return f"{parsed.netloc}{parsed.path}"
+
+
+def _version_hint_path(where: _TableLocation) -> Optional[str]:
+    """The metadata file named by ``metadata/version-hint.text`` (Hadoop-style tables), if any."""
+    hint = where.path.rstrip("/") + "/metadata/version-hint.text"
+    try:
+        with where.filesystem.open_input_stream(hint) as handle:
+            version = handle.read().decode("utf-8").strip()
+    except Exception:
+        return None
+    for candidate in (f"v{version}.metadata.json", f"{version}.metadata.json"):
+        path = where.path.rstrip("/") + "/metadata/" + candidate
+        try:
+            import pyarrow.fs as pafs
+
+            if where.filesystem.get_file_info(path).type == pafs.FileType.File:
+                return path
+        except Exception:
+            continue
+    return None
+
+
+def _iceberg_snapshot(
+    table_name: str, where: _TableLocation, published: Optional[str] = None
+) -> Tuple[Any, Optional[TableResult]]:
+    """The table at its current metadata (FAILED when there is none, ERROR when unreadable).
+
+    The metadata file is, in order: ``published`` (the location a load recorded), the file named
+    by ``version-hint.text``, else the highest-numbered ``*.metadata.json``.
+    """
+    unusable = _location_error(table_name, where)
+    if unusable is not None:
+        return None, unusable
+    try:
+        import pyiceberg  # noqa: F401
+    except ImportError:
+        return None, TableResult(table_name, ERROR, {"reason": ICEBERG_EXTRA_REASON, "location": where.display})
+    try:
+        chosen = _published_metadata_path(where, published) or _version_hint_path(where)
+        if chosen is None:
+            metadata = _iceberg_metadata_files(where)
+            chosen = metadata[-1] if metadata else None
+    except Exception as exc:
+        return None, TableResult(table_name, ERROR, {"reason": _error_text(exc), "location": where.display})
+    if chosen is None:
+        return None, TableResult(table_name, FAILED, {"reason": "no Iceberg metadata", "location": where.display})
+    try:
+        return (_iceberg_table(where, chosen), chosen), None
+    except Exception as exc:
+        return None, TableResult(
+            table_name,
+            ERROR,
+            {"reason": f"could not read the Iceberg table: {_error_text(exc)}", "location": where.display},
+        )
+
+
+def _iceberg_completeness(table: str, where: _TableLocation, published: Optional[str] = None) -> TableResult:
+    loaded, failure = _iceberg_snapshot(table, where, published)
+    if failure is not None:
+        return failure
+    iceberg, metadata_path = loaded
+    snapshot = iceberg.current_snapshot()
+    info: Dict[str, Any] = {
+        "location": where.display,
+        "metadata_file": metadata_path.rsplit("/", 1)[-1],
+        "format_version": int(iceberg.metadata.format_version),
+    }
+    if snapshot is None:
+        info["reason"] = "the table has no snapshot (no data committed)"
+        return TableResult(table, FAILED, info)
+    info["snapshot_id"] = int(snapshot.snapshot_id)
+    summary = dict(snapshot.summary.additional_properties) if snapshot.summary else {}
+    if "total-data-files" in summary:
+        info["data_files"] = int(summary["total-data-files"])
+    return TableResult(table, PASSED, info)
+
+
+def _iceberg_arrow_schema(iceberg) -> Any:
+    from pyiceberg.io.pyarrow import schema_to_pyarrow
+
+    return schema_to_pyarrow(iceberg.schema())
+
+
+def _iceberg_row_count(iceberg) -> Tuple[int, str]:
+    snapshot = iceberg.current_snapshot()
+    if snapshot is None:
+        return 0, "no_snapshot"
+    summary = dict(snapshot.summary.additional_properties) if snapshot.summary else {}
+    if int(summary.get("total-position-deletes", 0) or 0) or int(summary.get("total-equality-deletes", 0) or 0):
+        raise ValueError(ICEBERG_DELETES_REASON)
+    if "total-records" in summary:
+        return int(summary["total-records"]), "iceberg_snapshot_summary"
+    return sum(task.file.record_count for task in iceberg.scan().plan_files()), "iceberg_manifest_files"
+
+
+def _table_snapshot(format: str, table: str, where: _TableLocation, published: Optional[str] = None):
+    """``(handle, failure)`` for Delta or Iceberg; the handle exposes schema, rows and version."""
+    if format == "delta":
+        snapshot, failure = _delta_snapshot(table, where)
+        if failure is not None:
+            return None, failure
+        return {
+            "schema": lambda: _delta_arrow_schema(snapshot),
+            "rows": lambda: _delta_row_count(snapshot),
+            "version": {"version": int(snapshot.version())},
+        }, None
+    loaded, failure = _iceberg_snapshot(table, where, published)
+    if failure is not None:
+        return None, failure
+    iceberg, metadata_path = loaded
+    current = iceberg.current_snapshot()
+    return {
+        "schema": lambda: _iceberg_arrow_schema(iceberg),
+        "rows": lambda: _iceberg_row_count(iceberg),
+        "version": {
+            "metadata_file": metadata_path.rsplit("/", 1)[-1],
+            "snapshot_id": None if current is None else int(current.snapshot_id),
+        },
+    }, None
 
 
 def _compare_columns(
@@ -565,6 +737,7 @@ def check_schema(
     compare_types: Optional[bool] = None,
     table_locations: Optional[Mapping[str, str]] = None,
     storage_options: Optional[Mapping[str, Any]] = None,
+    metadata_locations: Optional[Mapping[str, str]] = None,
 ) -> CheckResult:
     """Each table has exactly the canonical columns with compatible types.
 
@@ -573,11 +746,11 @@ def check_schema(
     names, scope = _scope(benchmark_id, tables)
     if compare_types is None:
         # Delta tables written by LakeBench's loaders carry canonical types (ClickBench included).
-        compare_types = format == "delta" or benchmark_id not in _FILE_TYPES_NOT_CANONICAL
-    method = "delta_snapshot_schema" if format == "delta" else "parquet_footer"
+        compare_types = format in ("delta", "iceberg") or benchmark_id not in _FILE_TYPES_NOT_CANONICAL
+    method = {"delta": "delta_snapshot_schema", "iceberg": "iceberg_table_schema"}.get(format, "parquet_footer")
     details = _file_details(benchmark_id, format, location, scope, table_locations)
     details["types_compared"] = compare_types
-    if format not in ("parquet", "delta"):
+    if format not in ("parquet", "delta", "iceberg"):
         reason = _no_native_layout(benchmark_id, format) or (
             "native text files are untyped; the schema is applied on load"
             if format == "native"
@@ -589,20 +762,20 @@ def check_schema(
     results = []
     for table in names:
         where = wheres[table]
-        if format == "delta":
-            snapshot, failure = _delta_snapshot(table, where)
+        if format in ("delta", "iceberg"):
+            handle, failure = _table_snapshot(format, table, where, (metadata_locations or {}).get(table))
             if failure is not None:
                 results.append(failure)
                 continue
             try:
-                arrow_schema = _delta_arrow_schema(snapshot)
+                arrow_schema = handle["schema"]()
             except Exception as exc:
                 results.append(TableResult(table, ERROR, {"reason": _error_text(exc), "location": where.display}))
                 continue
             observed = [(f.name, _types.from_arrow(f.type)) for f in arrow_schema]
             outcome = _compare_columns(schemas[table.lower()], observed, compare_types)
             status = _schema_status(outcome)
-            outcome.update(location=where.display, version=int(snapshot.version()))
+            outcome.update(location=where.display, **handle["version"])
             if status == FAILED:
                 outcome["reason"] = "columns or types differ from the canonical schema"
             results.append(TableResult(table, status, outcome))
@@ -665,6 +838,7 @@ def check_row_counts(
     tables: Optional[Iterable[str]] = None,
     table_locations: Optional[Mapping[str, str]] = None,
     storage_options: Optional[Mapping[str, Any]] = None,
+    metadata_locations: Optional[Mapping[str, str]] = None,
 ) -> CheckResult:
     """
     Compares row counts with the counts the benchmark defines at ``scale``.
@@ -677,11 +851,16 @@ def check_row_counts(
 
     scale = normalize_scale(scale)
     names, scope = _scope(benchmark_id, tables)
-    method = {"parquet": "parquet_footer", "native": "line_count", "delta": "delta_snapshot"}.get(format, "none")
+    method = {
+        "parquet": "parquet_footer",
+        "native": "line_count",
+        "delta": "delta_snapshot",
+        "iceberg": "iceberg_snapshot",
+    }.get(format, "none")
     details = _file_details(benchmark_id, format, location, scope, table_locations)
     details.update(scale=scale, scale_source="caller")
     reason = _no_native_layout(benchmark_id, format)
-    if reason is None and format not in ("parquet", "native", "delta"):
+    if reason is None and format not in ("parquet", "native", "delta", "iceberg"):
         reason = _unsupported(format)
     if reason:
         return _whole_check("files.row_count", ROW_COUNT, FILES, method, names, NOT_APPLICABLE, reason, **details)
@@ -690,20 +869,20 @@ def check_row_counts(
     results = []
     for table in names:
         where = wheres[table]
-        if format == "delta":
-            snapshot, failure = _delta_snapshot(table, where)
+        if format in ("delta", "iceberg"):
+            handle, failure = _table_snapshot(format, table, where, (metadata_locations or {}).get(table))
             if failure is not None:
                 results.append(failure)
                 continue
             try:
-                observed, source = _delta_row_count(snapshot)
+                observed, source = handle["rows"]()
             except ValueError as exc:
                 results.append(TableResult(table, ERROR, {"reason": str(exc), "location": where.display}))
                 continue
             except Exception as exc:
                 results.append(TableResult(table, ERROR, {"reason": _error_text(exc), "location": where.display}))
                 continue
-            extra = {"version": int(snapshot.version()), "count_source": source}
+            extra = dict(handle["version"], count_source=source)
             results.append(_row_count_result(table, expected_counts.get(table), observed, extra))
             continue
         files, failure = _files_or_failure(benchmark_id, table, where, format)
@@ -732,6 +911,7 @@ def check_dataset_files(
     table_locations: Optional[Mapping[str, str]] = None,
     storage_options: Optional[Mapping[str, Any]] = None,
     levels: Optional[Iterable[str]] = None,
+    metadata_locations: Optional[Mapping[str, str]] = None,
 ) -> List[CheckResult]:
     """Runs the completeness, schema and row-count file checks (or the given ``levels``)."""
     tables = None if tables is None else list(tables)
@@ -740,7 +920,11 @@ def check_dataset_files(
     if unknown:
         raise ValueError(f"File checks support levels {COMPLETENESS}, {SCHEMA}, {ROW_COUNT}; not {', '.join(unknown)}.")
     options: Dict[str, Any] = dict(
-        format=format, tables=tables, table_locations=table_locations, storage_options=storage_options
+        format=format,
+        tables=tables,
+        table_locations=table_locations,
+        storage_options=storage_options,
+        metadata_locations=metadata_locations,
     )
     results = []
     if COMPLETENESS in wanted:
@@ -775,6 +959,8 @@ def verify_manifest(
         tables=tables,
         table_locations=table_locations,
         storage_options=storage_options,
+        # Iceberg: verify the metadata files the load published.
+        metadata_locations=(manifest.extensions.get("lakebench.load") or {}).get("iceberg_metadata_locations"),
     )
     return manifest.with_verification(results)
 

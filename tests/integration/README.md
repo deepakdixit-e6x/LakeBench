@@ -130,3 +130,4 @@ docker run -d --name lakebench-s3 -p 19000:9090 adobe/s3mock
 LAKEBENCH_S3_ENDPOINT=http://localhost:19000 LAKEBENCH_S3_KEY=lakebench LAKEBENCH_S3_SECRET=lakebench-secret \
   uv run --extra delta pytest tests/integration/test_loaders_s3_live.py -v
 ```
+The same file covers the Iceberg loader on S3 (`--extra delta --extra iceberg`).
