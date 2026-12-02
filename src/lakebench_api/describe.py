@@ -31,6 +31,7 @@ from . import (
     describe_generators,
     describe_loaders,
     describe_queries,
+    describe_query_set_format,
 )
 from .qualification import to_document
 from .service_catalog import build_service_catalog, dumps
@@ -45,6 +46,7 @@ SECTIONS: dict[str, Callable[[], Any]] = {
     "benchmarks": lambda: [d.to_dict() for d in describe_benchmarks()],
     "generators": lambda: [d.to_dict() for d in describe_generators()],
     "loaders": lambda: [d.to_dict() for d in describe_loaders()],
+    "query-set-format": describe_query_set_format,
     "catalog-providers": lambda: [d.to_dict() for d in describe_catalogs()],
     "qualification": lambda: to_document(describe_compatibility()),
     "dataset-checks": describe_dataset_checks,
@@ -72,9 +74,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     queries.add_argument("--catalog", help="Catalog to qualify table names with when rendering.")
     queries.add_argument("--schema", help="Schema to qualify table names with when rendering.")
     queries.add_argument("--query", action="append", help="Only this query ID (repeatable).")
+    queries.add_argument("--query-set", help="A custom query set (folder or zip) instead of the built-in queries.")
     args = parser.parse_args(argv)
 
-    query_flags = ("benchmark", "scale", "engine", "catalog", "schema", "query")
+    query_flags = ("benchmark", "scale", "engine", "catalog", "schema", "query", "query_set")
     if args.what == "queries":
         if not args.benchmark:
             parser.error("describe queries needs --benchmark.")
@@ -102,6 +105,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 catalog=args.catalog,
                 schema=args.schema,
                 queries=args.query,
+                query_set=args.query_set,
             ).to_dict()
         else:
             document = SECTIONS[args.what]()
