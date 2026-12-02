@@ -106,3 +106,26 @@ image with a TPC-H SF0.01 generate-and-load job.
   `validate_loader_options()`, `describe loaders`) and the service catalog lists them.
 - Next: runner job types `datagen` and `load`; the Iceberg loader; migrating dbOlympics
   `prepare_delta_tables` onto the Delta loader; optional registration.
+
+## Addendum (2026-12-02): Iceberg loader and verification
+
+- **`pyiceberg` loader** (extra `iceberg`, `pyiceberg[pyarrow,sql-sqlite]==0.12.0`): LakeBench
+  streams Parquet data files with Iceberg field IDs (from pyiceberg's schema mapping) under
+  `<table>/data/`, rolling at `target_file_size`, then registers them with `add_files` in one
+  snapshot. A throwaway local SQLite catalog is used only while writing; each table is
+  published by its metadata location, recorded in the manifest extension
+  `lakebench.load.iceberg_metadata_locations` (engines read it directly, e.g. DuckDB
+  `iceberg_scan`, or register it). Options: `mode`, `target_file_size`, `compression`,
+  `compression_level`, `max_row_group_size`, `format_version` (1/2), `properties`, `batch_rows`.
+  No partitioning (files are registered as written). `overwrite` deletes the table folder before
+  writing (unlike Delta, the old table is gone if the write fails). A row-count mismatch fails
+  before commit and removes the files written.
+- Iceberg has no 8/16-bit integers: they are written as 32-bit `int` (type checks treat integer
+  widths as one family).
+- **Verification**: `format="iceberg"` reads each table's latest `metadata/*.metadata.json`
+  (completeness: a readable current snapshot; schema: the table schema; row counts: the
+  snapshot summary `total-records`, or manifest file counts). Snapshots with position or
+  equality delete files report an `error` row count, as Delta tables with deletion vectors do.
+- **One dataset image** carries both loaders (`DATASET_EXTRAS="delta iceberg"`); the release
+  smoke test generates TPC-H SF0.01, loads it as Delta and as Iceberg, and verifies both, before
+  pushing the image.

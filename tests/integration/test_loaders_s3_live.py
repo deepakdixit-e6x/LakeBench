@@ -116,3 +116,33 @@ def test_verify_parquet_and_delta_on_s3(tmp_path, s3):
         "tpch", f"s3://{bucket}/nothing", format="delta", tables=["region"], storage_options=options
     )
     assert missing["status"] == "failed"
+
+
+def test_iceberg_on_s3(tmp_path, s3):
+    pytest.importorskip("pyiceberg")
+    import pyarrow.fs as pafs
+
+    import lakebench_api as lb
+    from lakebench.loaders import load_dataset
+
+    bucket, options, fs = s3
+    _raw_tpch(pafs.LocalFileSystem(), str(tmp_path / "raw"))
+    manifest = load_dataset(
+        "tpch", str(tmp_path / "raw"), f"s3://{bucket}/ice", loader="pyiceberg", tables=["region", "nation"],
+        target_storage_options=options,
+    )  # fmt: skip
+    locations = manifest.extensions["lakebench.load"]["iceberg_metadata_locations"]
+    assert locations["nation"].startswith(f"s3://{bucket}/ice/nation/metadata/")
+    from pyiceberg.table import StaticTable
+
+    from lakebench.loaders.iceberg import pyiceberg_properties
+
+    table = StaticTable.from_metadata(
+        locations["nation"], properties=pyiceberg_properties(locations["nation"], options)
+    )
+    assert table.scan().to_arrow().num_rows == 25
+    verified = lb.verify_dataset(
+        "tpch", f"s3://{bucket}/ice", format="iceberg", scale=1, tables=["region", "nation"],
+        levels=["completeness", "row_count"], storage_options=options,
+    )  # fmt: skip
+    assert verified["status"] == "passed", verified

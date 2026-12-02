@@ -23,8 +23,8 @@ permissions:
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/lakebench-runner
   ENGINE_EXTRAS: "duckdb datafusion e6data databricks_sql_warehouse snowflake trino clickhouse"
-  # Extras of the dataset image (generate + load). Iceberg joins here when its loader lands.
-  DATASET_EXTRAS: "delta"
+  # Extras of the dataset image (generate + load as Delta or Iceberg): one image for both.
+  DATASET_EXTRAS: "delta iceberg"
 
 jobs:
   verify:
@@ -133,9 +133,13 @@ jobs:
             if [ "$extra" = dataset ]; then
               # Smoke-test before pushing, so a broken dataset image is never published.
               work="$(mktemp -d)" && chmod 777 "$work"
-              printf '%s' '{"schema":"lakebench.job/1","datagen":{"generator_id":"tpch_tpcgen","scale_factor":0.01,"target":"/work/raw"},"load":{"target":"/work/delta"},"cleanup_generated":true}' > "$work/job.json"
-              docker run --rm -v "$work:/work" "$ref" run --job /work/job.json --result /work/result.json
-              jq -e '.outcome == "completed" and (.datasets.loaded.tables | length) == 8' "$work/result.json"
+              # Generate TPC-H SF0.01, load it as Delta and as Iceberg, and verify both.
+              printf '%s' '{"schema":"lakebench.job/1","datagen":{"generator_id":"tpch_tpcgen","scale_factor":0.01,"target":"/work/raw"},"load":{"target":"/work/delta"},"verify":{}}' > "$work/delta.json"
+              printf '%s' '{"schema":"lakebench.job/1","load":{"loader_id":"pyiceberg","benchmark_id":"tpch","source":"/work/raw","target":"/work/iceberg"},"verify":{}}' > "$work/iceberg.json"
+              for job in delta iceberg; do
+                docker run --rm -v "$work:/work" "$ref" run --job "/work/$job.json" --result "/work/$job-result.json"
+                jq -e '.outcome == "completed" and (.datasets.loaded.tables | length) == 8 and .verification.status == "passed"' "$work/$job-result.json"
+              done
             fi
             docker push -q "$ref"
             digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")

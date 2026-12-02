@@ -57,14 +57,15 @@ jobs:
       - name: Run unit tests
         run: uv run pytest tests/ --ignore=tests/integration -v --tb=short
 
-      # Loader tests need the `delta` extra (deltalake, Python >= 3.10); without it they skip.
+      # Loader tests need the `delta` and `iceberg` extras (Python >= 3.10); without them they skip.
       - name: Run loader tests with the delta extra
         if: matrix.python-version != '3.8' && matrix.python-version != '3.9'
         run: |
-          uv sync --group dev --extra delta
-          uv run pytest tests/test_loaders.py tests/test_lakebench_api_loaders.py tests/test_lakebench_api_dataset_jobs.py tests/test_lakebench_api_verification.py tests/test_dataset_checks.py -v --tb=short -rs
-          if uv run pytest tests/test_loaders.py -q -rs | grep -q SKIPPED; then
-            echo "::error::Loader tests were skipped although the delta extra is installed"; exit 1
+          uv sync --group dev --extra delta --extra iceberg
+          uv run pytest tests/test_loaders.py tests/test_loaders_iceberg.py tests/test_lakebench_api_loaders.py tests/test_lakebench_api_dataset_jobs.py tests/test_lakebench_api_verification.py tests/test_dataset_checks.py -v --tb=short -rs
+          # The DuckDB read-back test skips here (no duckdb extra); every other loader test must run.
+          if uv run pytest tests/test_loaders.py tests/test_loaders_iceberg.py -k "not duckdb" -q -rs | grep -q SKIPPED; then
+            echo "::error::Loader tests were skipped although the delta and iceberg extras are installed"; exit 1
           fi
 
   integration-tests:

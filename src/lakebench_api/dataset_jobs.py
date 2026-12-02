@@ -244,7 +244,7 @@ def _validate_verify(verify: Mapping[str, Any], datagen, load) -> None:
         if "scale" in verify:
             raise DatasetJobError("With 'load', the verify scale is the load/datagen scale; do not set it.")
         benchmark_id = load.get("benchmark_id") or _generator_spec((datagen or {}).get("generator_id")).benchmark_id
-        output_format = "delta"
+        output_format = _loader_format(load.get("loader_id", "delta_rs"))
         scale = load.get("scale") if datagen is None else datagen.get("scale_factor")
     else:
         if not isinstance(verify.get("location"), str) or not verify["location"]:
@@ -254,8 +254,6 @@ def _validate_verify(verify: Mapping[str, Any], datagen, load) -> None:
         scale = verify.get("scale")
         if output_format not in FORMATS:
             raise DatasetJobError(f"'verify.format' must be one of: {', '.join(FORMATS)}.")
-        if output_format == "iceberg":
-            raise DatasetJobError("'verify.format' iceberg is not verifiable yet (it arrives with the Iceberg loader).")
         _object(verify.get("storage_options"), "verify.storage_options")
     levels = verify.get("levels")
     tables = verify.get("tables")
@@ -275,6 +273,15 @@ def _validate_verify(verify: Mapping[str, Any], datagen, load) -> None:
             raise DatasetJobError(f"'verify.tables' names unknown {benchmark_id} tables: {', '.join(unknown_tables)}.")
 
 
+def _loader_format(loader_id: Any) -> str:
+    from .loaders import LOADERS
+
+    spec = LOADERS.get(loader_id) if isinstance(loader_id, str) else None
+    if spec is None:
+        raise DatasetJobError(f"'load.loader_id' must be one of: {', '.join(sorted(LOADERS))}.")
+    return spec.output_format
+
+
 def _verify_request(job: Mapping[str, Any]) -> Dict[str, Any]:
     """Arguments for `verify_dataset`: from the verify section, or derived from the load."""
     verify, load, datagen = job["verify"], job.get("load"), job.get("datagen")
@@ -291,7 +298,7 @@ def _verify_request(job: Mapping[str, Any]) -> Dict[str, Any]:
     return {
         "benchmark_id": benchmark_id,
         "location": load["target"],
-        "format": "delta",
+        "format": _loader_format(load.get("loader_id", "delta_rs")),
         "scale": load.get("scale") if datagen is None else datagen.get("scale_factor"),
         "tables": verify.get("tables") or load.get("tables"),
         "levels": verify.get("levels"),

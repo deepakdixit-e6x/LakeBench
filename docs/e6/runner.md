@@ -118,11 +118,11 @@ A `verify` section checks a dataset at a location, alone or after a load:
 ```
 
 - Alone: `benchmark_id`, `location` (local path or `s3://`) and `format` (`parquet`, `native`,
-  `delta`; `iceberg` reports `not_verifiable` until the Iceberg loader exists). `scale` is the
+  `delta`, `iceberg`). `scale` is the
   generation scale; row counts are compared with the benchmark's counts at that scale.
   `tables` and `levels` narrow the checks.
-- After `load` (`"verify": {}`): checks the loaded Delta tables at `load.target` with the load's
-  storage options and scale; only `tables` and `levels` may be set.
+- After `load` (`"verify": {}`): checks the loaded tables (Delta or Iceberg, by the loader) at
+  `load.target` with the load's storage options and scale; only `tables` and `levels` may be set.
 - The result carries `verification` (`lakebench.dataset_check/1`: per check and per table) and
   `kind: "dataset_check"` for a verify-only job. A dataset that does not verify gives
   `outcome: "completed_with_failures"` (exit 1); events are `preparation_progress` with phase

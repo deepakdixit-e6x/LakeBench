@@ -8,7 +8,8 @@ overall ``status``.
 - Parquet and native text: files under ``<location>/<table>/`` (Parquet footers, line counts).
 - Delta: each table's transaction log and latest snapshot (schema, and row counts from file
   statistics or Parquet footers).
-- Iceberg: not verifiable yet (it arrives with the Iceberg loader); reported as such.
+- Iceberg: each table's latest ``metadata/*.metadata.json`` and current snapshot (schema, and
+  row counts from the snapshot summary; snapshots with delete files report an error).
 
 Row counts are checked against the counts the benchmark defines at the *stated* scale; the
 scale is never inferred from paths.

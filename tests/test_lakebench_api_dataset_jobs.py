@@ -335,6 +335,6 @@ def test_catalog_maps_generators_and_loaders_to_the_dataset_image():
     runnable = {g.generator_id for g in lb.describe_generators() if not g.requirements.external_executable}
     assert set(catalog["images"]["generators"]) == runnable and "dbolympics" not in runnable
     assert set(catalog["images"]["generators"].values()) == {"img@sha256:d"}
-    assert catalog["images"]["loaders"] == {"delta_rs": "img@sha256:d"}
+    assert catalog["images"]["loaders"] == {"delta_rs": "img@sha256:d", "pyiceberg": "img@sha256:d"}
     del images["dataset"]
     assert "generators" not in lb.build_service_catalog(images)["images"]

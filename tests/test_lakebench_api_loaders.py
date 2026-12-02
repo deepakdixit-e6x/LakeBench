@@ -16,7 +16,7 @@ def test_delta_loader_descriptor_matches_the_loader(tmp_path):
     import lakebench_api as lb
     from lakebench.loaders import delta, sources
 
-    (descriptor,) = lb.describe_loaders()
+    descriptor = next(d for d in lb.describe_loaders() if d.loader_id == "delta_rs")
     assert descriptor.loader_id == delta.LOADER_ID and descriptor.output_format == delta.OUTPUT_FORMAT
     properties = descriptor.options_schema["properties"]
     assert set(properties) == set(delta.OPTION_NAMES)
@@ -92,7 +92,7 @@ def test_describe_imports_no_writer_and_catalog_lists_loaders():
     import lakebench_api as lb
 
     catalog = lb.build_service_catalog()
-    assert [loader["loader_id"] for loader in catalog["loaders"]] == ["delta_rs"]
+    assert [loader["loader_id"] for loader in catalog["loaders"]] == ["delta_rs", "pyiceberg"]
     restored = lb.LoaderDescriptor.from_dict(json.loads(lb.describe_loaders()[0].to_json()))
     assert restored == lb.describe_loaders()[0]
     proc = subprocess.run(

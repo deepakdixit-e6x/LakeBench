@@ -18,15 +18,19 @@ from typing import Any, Iterable, Mapping, Optional
 
 from .delta import LOADER_ID as DELTA_LOADER_ID
 from .delta import DeltaLoader, LoadError
+from .iceberg import LOADER_ID as ICEBERG_LOADER_ID
+from .iceberg import IcebergLoader
 from .sources import BENCHMARK_IDS, SourceError, TableSource, TransformStats, benchmark_table_sources
 
-LOADERS = {DELTA_LOADER_ID: DeltaLoader}
+LOADERS = {DELTA_LOADER_ID: DeltaLoader, ICEBERG_LOADER_ID: IcebergLoader}
 #: Extension key in the output manifest (ADR-0004 §5).
 LOAD_EXTENSION = "lakebench.load"
 
 __all__ = [
     "BENCHMARK_IDS",
     "DELTA_LOADER_ID",
+    "ICEBERG_LOADER_ID",
+    "IcebergLoader",
     "LOADERS",
     "LOAD_EXTENSION",
     "DeltaLoader",
@@ -76,7 +80,7 @@ def load_dataset(
     writer = LOADERS[loader](**dict(options or {}))
     from lakebench.dataset._resources import table_names
 
-    unknown_partitioned = sorted(set(writer.partition_by) - set(table_names(benchmark_id)))
+    unknown_partitioned = sorted(set(getattr(writer, "partition_by", {}) or {}) - set(table_names(benchmark_id)))
     if unknown_partitioned:
         raise ValueError(f"partition_by names unknown {benchmark_id} table(s): {', '.join(unknown_partitioned)}.")
     from . import storage
@@ -85,6 +89,7 @@ def load_dataset(
         benchmark_id, source_location, storage_options=source_storage_options, tables=tables, scale=scale
     )
     entries = []
+    metadata_locations = {}
     transforms = {}
     replaced = {}
     for source in sources:
@@ -99,6 +104,8 @@ def load_dataset(
                 periods=source.periods,
             )
         )
+        if written.get("metadata_location"):
+            metadata_locations[source.name] = written["metadata_location"]
         if source.transform_description:
             transforms[source.name] = list(source.transform_description)
         stats = written["transform_stats"].to_dict()
@@ -113,6 +120,9 @@ def load_dataset(
         "transforms": transforms,
         "replaced_invalid_utf8": replaced,
     }
+    if metadata_locations:
+        # Iceberg: engines read or register each table by its metadata file.
+        extension["iceberg_metadata_locations"] = dict(sorted(metadata_locations.items()))
     base = dict(
         benchmark_id=benchmark_id,
         benchmark_version=benchmark_version(benchmark_id),
@@ -140,9 +150,10 @@ def load_dataset(
 
 
 def writer_format(loader: str) -> str:
-    from .delta import OUTPUT_FORMAT
+    from .delta import OUTPUT_FORMAT as DELTA_FORMAT
+    from .iceberg import OUTPUT_FORMAT as ICEBERG_FORMAT
 
-    return {DELTA_LOADER_ID: OUTPUT_FORMAT}[loader]
+    return {DELTA_LOADER_ID: DELTA_FORMAT, ICEBERG_LOADER_ID: ICEBERG_FORMAT}[loader]
 
 
 def _jsonable(value: Any) -> Any:
