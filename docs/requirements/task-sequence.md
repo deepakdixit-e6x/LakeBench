@@ -168,3 +168,4 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-02: 7.4 release workflow in review (`.github/workflows/e6-release.yml`): tag-driven
   build of wheels/sdist, per-extra runner images on GHCR with digests in the GitHub Release.
 - 2026-12-02: ADR-0004 dataset loaders: `lakebench.loaders` (Delta via delta-rs, local or S3), table sources for TPC-H/TPC-DS/dbOlympics/ClickBench, `describe_loaders()`; S3 verified against S3Mock.
+- 2026-12-02: release v2.2.0-e6.2 prepared (service catalog, base image, generator and loader descriptors, Delta loader).
