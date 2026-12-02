@@ -78,8 +78,9 @@ jobs:
           - engine: duckdb
             allow_failure: false
             extras_flags: "--extra duckdb --extra delta --extra tpcds_datagen --extra tpch_datagen"
-            # The dataset job test needs the bundled tpcgen-cli (x86_64) and the delta extra.
-            test_file: "tests/integration/test_duckdb.py tests/integration/test_dataset_job_live.py"
+            # The dataset job test needs the bundled tpcgen-cli (x86_64) and the delta extra; the
+            # describe_queries parity test compares rendering with a real DuckDB benchmark.
+            test_file: "tests/integration/test_duckdb.py tests/integration/test_dataset_job_live.py tests/test_lakebench_api_queries.py"
           # Daft is intentionally absent: it cannot read the Arrow `Utf8View` the TPC
           # generators emit, so every TPC and ELTBench load fails. tests/integration/test_daft.py
           # skips unless LAKEBENCH_RUN_DAFT_INTEGRATION=1, so running it here would only

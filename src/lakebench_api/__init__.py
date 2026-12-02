@@ -35,6 +35,8 @@ from .descriptors import (  # noqa: E402
     LoaderBenchmarkSupport,
     LoaderDescriptor,
     PublishedScale,
+    QueryDescriptor,
+    QuerySetDescriptor,
     ScaleRange,
 )
 from .qualification import (  # noqa: E402
@@ -96,6 +98,8 @@ __all__ = [
     "LoaderBenchmarkSupport",
     "LoaderDescriptor",
     "PublishedScale",
+    "QueryDescriptor",
+    "QuerySetDescriptor",
     "ScaleRange",
     "ServiceCatalogError",
     "build_service_catalog",
@@ -108,6 +112,7 @@ __all__ = [
     "describe_engines",
     "describe_generators",
     "describe_loaders",
+    "describe_queries",
     "register_benchmark",
     "register_engine",
     "unregister_benchmark",
@@ -187,6 +192,27 @@ def validate_loader_options(loader_id: str, options: Mapping[str, Any]) -> None:
     from .loaders import validate_options
 
     validate_options(loader_id, options)
+
+
+def describe_queries(
+    benchmark_id: str,
+    *,
+    scale: float | None = None,
+    engine_id: str | None = None,
+    mode: str = "query",
+    catalog: str | None = None,
+    schema: str | None = None,
+    queries: Iterable[str] | None = None,
+) -> QuerySetDescriptor:
+    """The SQL a run would execute (canonical source, and rendered for ``engine_id``), in order.
+
+    See `lakebench_api.queries`. Never connects to an engine or imports its SDK.
+    """
+    from .queries import describe_queries as _describe
+
+    return _describe(
+        benchmark_id, scale=scale, engine_id=engine_id, mode=mode, catalog=catalog, schema=schema, queries=queries
+    )
 
 
 def describe_catalogs() -> list[CatalogDescriptor]:

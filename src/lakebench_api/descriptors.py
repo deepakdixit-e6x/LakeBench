@@ -313,3 +313,59 @@ class BenchmarkDescriptor(_Serializable):
             values["generation_scales"] = ScaleRange.from_dict(values["generation_scales"])
         values["generators"] = tuple(GeneratorDescriptor.from_dict(item) for item in values.get("generators", ()))
         return cls(**values)
+
+
+@dataclass(frozen=True)
+class QueryDescriptor(_Serializable):
+    """One query of a query set: canonical source and, when an engine was given, the rendered SQL."""
+
+    query_id: str
+    #: 1-based execution position in the mode's order.
+    position: int
+    #: Power-test stream progress such as "3/99" (TPC streams); None in query mode.
+    progress: str | None
+    #: The stored canonical text, byte for byte (generator output or upstream file).
+    source_sql: str
+    source_sha256: str
+    #: SQL for the engine (dialect, rewrite rules, qualification); None without an engine.
+    rendered_sql: str | None = None
+    #: Registered rewrite rules applied while rendering, in order.
+    applied_rules: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> QueryDescriptor:
+        values = _known(cls, data)
+        values["applied_rules"] = tuple(values.get("applied_rules", ()))
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class QuerySetDescriptor(_Serializable):
+    """The queries a benchmark run executes for a scale and mode (`lakebench_api.describe_queries`)."""
+
+    benchmark_id: str
+    mode: str
+    #: The data's generation scale as given (None: unknown or fixed dataset).
+    generation_scale: float | None
+    #: Scale whose query parameters are used; None when queries have no scale parameters.
+    query_scale: int | None
+    #: True when ``query_scale`` differs from ``generation_scale`` (selectivity does not match).
+    query_fallback: bool
+    scale_note: str
+    #: Pinned reference answers exist at this scale (dbOlympics validation).
+    reference_answers: bool
+    engine_id: str | None
+    dialect: str | None
+    catalog: str | None
+    schema: str | None
+    #: How the stored queries were produced (generator, version, seed, stream, hashes) or sourced.
+    provenance: dict[str, Any] = field(hash=False)
+    queries: tuple[QueryDescriptor, ...] = ()
+    descriptor_version: int = DESCRIPTOR_VERSION
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> QuerySetDescriptor:
+        _check_version(data)
+        values = _known(cls, data)
+        values["queries"] = tuple(QueryDescriptor.from_dict(item) for item in values.get("queries", ()))
+        return cls(**values)
