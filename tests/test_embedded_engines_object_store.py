@@ -100,7 +100,10 @@ def test_object_store_filesystem_is_created_only_when_used(monkeypatch):
         raise ImportError("No module named 's3fs'")
 
     monkeypatch.setattr(fsspec, "filesystem", missing)
-    engine = DuckDB(schema_or_working_directory_uri="s3://bucket/tpch", storage_options={"aws_region": "us-east-1"})
+    try:
+        engine = DuckDB(schema_or_working_directory_uri="s3://bucket/tpch", storage_options={"aws_region": "us-east-1"})
+    except Exception as error:  # DuckDB's httpfs/aws extensions must be downloadable (environment)
+        pytest.skip(f"DuckDB S3 extensions unavailable: {error}")
     assert calls == []  # constructing (and querying) needs no s3fs
     with pytest.raises(ImportError, match="needs the s3fs package"):
         engine.fs
@@ -112,15 +115,18 @@ def test_duckdb_s3_secret_options(monkeypatch):
 
     monkeypatch.delenv("AWS_REGION", raising=False)
     monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-south-1")
-    sql = duckdb_s3_secret_sql({"aws_access_key_id": "k", "aws_secret_access_key": "s"}, scope="s3://lake", name="x")
+    sql = duckdb_s3_secret_sql({"aws_access_key_id": "k", "aws_secret_access_key": "s"}, scope="s3://lake/", name="x")
     assert (
-        sql == "CREATE OR REPLACE SECRET x (TYPE S3, SCOPE 's3://lake', KEY_ID 'k', SECRET 's', REGION 'ap-south-1');"
+        sql == "CREATE OR REPLACE SECRET x (TYPE S3, SCOPE 's3://lake/', KEY_ID 'k', SECRET 's', REGION 'ap-south-1');"
     )
     public = duckdb_s3_secret_sql({"skip_signature": "true", "aws_region": "us-east-1"})
     assert "KEY_ID" not in public and "credential_chain" not in public
     vhost = duckdb_s3_secret_sql({"aws_region": "eu-west-1", "aws_endpoint_url": "https://s3.eu-west-1.amazonaws.com",
                                   "aws_virtual_hosted_style_request": "true"})  # fmt: skip
     assert "URL_STYLE 'vhost', USE_SSL true" in vhost
+    assert "USE_SSL false" in duckdb_s3_secret_sql({"aws_endpoint_url": "HTTP://minio:9000"})
+    with pytest.raises(ValueError, match="cannot carry a path"):
+        duckdb_s3_secret_sql({"aws_endpoint_url": "http://gw:8080/s3"})
 
 
 def test_s3fs_public_bucket_and_object_store_only_keys():
@@ -129,6 +135,8 @@ def test_s3fs_public_bucket_and_object_store_only_keys():
     assert s3fs_options({"skip_signature": "true", "timeout": "30s", "allow_invalid_certificates": "true"}) == {
         "anon": True
     }
+    assert s3fs_options({"anon": "false"}) == {"anon": False}
+    assert s3fs_options({"anon": "false", "skip_signature": "true"}) == {"anon": True}
 
 
 def test_datafusion_reports_unsupported_reader_features_clearly(tmp_path):

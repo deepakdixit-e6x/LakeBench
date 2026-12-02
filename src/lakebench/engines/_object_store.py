@@ -22,6 +22,8 @@ _KEYS = {
     "virtual_hosted": ("aws_virtual_hosted_style_request", "virtual_hosted_style_request"),
     "skip_signature": ("aws_skip_signature", "skip_signature"),
 }
+#: s3fs boolean arguments; string values (JSON/env-built options) are coerced.
+_S3FS_BOOLEANS = {"anon", "use_ssl", "requester_pays", "version_aware", "skip_instance_cache", "use_listings_cache"}
 #: Other delta-rs/object_store options that are not s3fs arguments (dropped for s3fs).
 _OBJECT_STORE_ONLY = {"allow_invalid_certificates", "timeout", "connect_timeout", "conditional_put",
                       "unsigned_payload", "checksum", "imdsv1_fallback"}  # fmt: skip
@@ -45,7 +47,7 @@ def s3_settings(storage_options: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     if endpoint and "://" not in endpoint:
         # A bare host[:port]: the scheme follows aws_allow_http (http) or defaults to https.
         endpoint = ("http://" if allow_http else "https://") + endpoint
-    if endpoint and endpoint.startswith("http://"):
+    if endpoint and endpoint.lower().startswith("http://"):
         allow_http = True
     return {
         "key_id": first("key_id"),
@@ -92,7 +94,9 @@ def s3fs_options(storage_options: Optional[Mapping[str, Any]]) -> Dict[str, Any]
             continue
         if str(name) != lowered or lowered.startswith("aws_") or lowered in _OBJECT_STORE_ONLY:
             continue
-        kwargs[name] = value
+        kwargs[name] = _truthy(value) if lowered in _S3FS_BOOLEANS and isinstance(value, str) else value
+    if settings["skip_signature"]:
+        kwargs["anon"] = True  # takes precedence over a passed-through anon
     return kwargs
 
 
@@ -128,6 +132,8 @@ def duckdb_s3_secret_sql(
         parts.append(f"REGION {_sql_string(settings['region'])}")
     if settings["endpoint"]:
         parsed = urlparse(settings["endpoint"])
+        if parsed.path.strip("/"):
+            raise ValueError(f"DuckDB S3 endpoints cannot carry a path: {settings['endpoint']!r}")
         parts += [
             f"ENDPOINT {_sql_string(parsed.netloc)}",
             f"URL_STYLE '{'vhost' if settings['virtual_hosted'] else 'path'}'",

@@ -460,9 +460,13 @@ class DataFusion(BaseEngine):
         provider = self.table_provider
         delta_table = None
         if provider == "native_parquet":
-            import pyarrow.dataset as ds
-
-            names = list(ds.dataset(uri, format="parquet").schema.names)
+            # DataFusion's own (merged) schema, read under a staging name.
+            staging = f"__lakebench_new_{table_name}"
+            self.ctx.register_parquet(staging, uri)
+            try:
+                names = [field.name for field in self.ctx.table(staging).schema()]
+            finally:
+                self.ctx.deregister_table(staging)
             source = None
         else:
             from deltalake import DeltaTable
@@ -470,7 +474,7 @@ class DataFusion(BaseEngine):
             delta_table = DeltaTable(uri, storage_options=self.storage_options or None)
             names = list(delta_table.schema().to_arrow().names)
             source = delta_table if provider == "delta_table_provider" else self._arrow_dataset(table_name, delta_table)
-        # Everything that can fail happens before the earlier registration is replaced.
+        # Reading the schema and checking it happen before the earlier registration is replaced.
         self._check_case_clashes(table_name, names)
         for name in (table_name, raw_name):
             if self.ctx.table_exist(name):
@@ -487,7 +491,11 @@ class DataFusion(BaseEngine):
         lowercased = any(name != name.lower() for name in names)
         if lowercased:
             register(raw_name)
-            self._expose_lowercase(table_name, raw_name, names)
+            try:
+                self._expose_lowercase(table_name, raw_name, names)
+            except Exception:
+                self.ctx.deregister_table(raw_name)  # no dangling raw table
+                raise
         else:
             register(table_name)  # lower-case tables: registered once, directly, as before
         if delta_table is not None:

@@ -226,10 +226,12 @@ class DuckDB(BaseEngine):
             from ._object_store import duckdb_s3_secret_sql
 
             bucket = urlparse(self.schema_or_working_directory_uri).netloc
-            # Scoped to the working directory's bucket (both spellings DuckDB may see).
+            # Scoped to the working directory's bucket (trailing slash: not buckets sharing a prefix).
             for scheme in ("s3", "s3a"):
                 self.duckdb.sql(
-                    duckdb_s3_secret_sql(self.storage_options, scope=f"{scheme}://{bucket}", name=f"lakebench_{scheme}")
+                    duckdb_s3_secret_sql(
+                        self.storage_options, scope=f"{scheme}://{bucket}/", name=f"lakebench_{scheme}"
+                    )
                 )
 
         self.version: str = f"{version('duckdb')} (deltalake=={version('deltalake')})"
