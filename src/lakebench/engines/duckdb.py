@@ -220,6 +220,19 @@ class DuckDB(BaseEngine):
             self.duckdb.sql(
                 f""" CREATE OR REPLACE SECRET onelake ( TYPE AZURE, PROVIDER ACCESS_TOKEN, ACCESS_TOKEN '{os.getenv("AZURE_STORAGE_TOKEN")}') ;"""
             )
+        elif self.schema_or_working_directory_uri.startswith(("s3://", "s3a://")):
+            from urllib.parse import urlparse
+
+            from ._object_store import duckdb_s3_secret_sql
+
+            bucket = urlparse(self.schema_or_working_directory_uri).netloc
+            # Scoped to the working directory's bucket (trailing slash: not buckets sharing a prefix).
+            for scheme in ("s3", "s3a"):
+                self.duckdb.sql(
+                    duckdb_s3_secret_sql(
+                        self.storage_options, scope=f"{scheme}://{bucket}/", name=f"lakebench_{scheme}"
+                    )
+                )
 
         self.version: str = f"{version('duckdb')} (deltalake=={version('deltalake')})"
         self._configure_cost_inputs(

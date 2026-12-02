@@ -10,6 +10,26 @@ from urllib.parse import urlparse
 
 import fsspec
 
+#: Marks an object-store filesystem that is created on first use.
+_LAZY_FS = object()
+
+
+def object_store_filesystem(uri: str, storage_options: dict):
+    """An fsspec filesystem for an s3:// or gs:// working directory."""
+    from ._object_store import s3fs_options
+
+    scheme = urlparse(uri).scheme
+    try:
+        if scheme in ("s3", "s3a"):
+            return fsspec.filesystem("s3", **s3fs_options(storage_options))
+        return fsspec.filesystem(scheme, **dict(storage_options or {}))
+    except ImportError as error:
+        package = "s3fs" if scheme in ("s3", "s3a") else "gcsfs"
+        raise ImportError(
+            f"Writing to {scheme}:// with this engine needs the {package} package (pip install {package}); "
+            "querying existing tables does not."
+        ) from error
+
 
 class MissingDependenciesError(ImportError):
     """Raised when an engine is constructed without the packages its extra installs."""
@@ -164,14 +184,28 @@ class BaseEngine(ABC):
             self.fs.mkdir = self.fs.mkdirs  # notebookutils users mkdirs
             if self.storage_options == {}:
                 self._validate_and_set_azure_storage_config()
-        elif urlparse(self.schema_or_working_directory_uri).scheme in ("s3", "gs"):
-            # TODO: test s3 and gs support
-            self.fs = fsspec.filesystem(urlparse(self.schema_or_working_directory_uri).scheme, **self.storage_options)
+        elif urlparse(self.schema_or_working_directory_uri).scheme in ("s3", "s3a", "gs"):
+            # Created on first use: only load/drop-schema paths need it, so query-only runs on
+            # object storage do not need s3fs/gcsfs (see `fs` and `object_store_filesystem`).
+            self._fs = _LAZY_FS
         else:
             # TODO: use FsspecStore once it's #555 and #556 are fixed
             # workaround: use original fsspec until obstore bugs are fixes:
             # * https://github.com/developmentseed/obstore/issues/555
             self.fs = fsspec.filesystem("file")
+
+    @property
+    def fs(self):
+        """The working directory's filesystem (fsspec); object stores are opened on first use."""
+        value = getattr(self, "_fs", None)
+        if value is _LAZY_FS:
+            value = object_store_filesystem(self.schema_or_working_directory_uri, self.storage_options)
+            self._fs = value
+        return value
+
+    @fs.setter
+    def fs(self, value) -> None:
+        self._fs = value
 
     def _detect_runtime(self) -> str:
         """

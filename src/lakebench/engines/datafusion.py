@@ -345,6 +345,16 @@ class DataFusion(BaseEngine):
 
         self.table_format = table_format
         self.table_provider = "native_parquet" if table_format == "parquet" else delta_provider
+        #: The provider asked for; `table_provider` is the one used (they differ on S3, see below).
+        self.configured_table_provider = self.table_provider
+        from ._object_store import is_s3
+
+        if self.table_provider == "delta_table_provider" and is_s3(schema_or_working_directory_uri):
+            # deltalake 1.6.2's FFI table provider cannot reach object stores from DataFusion 54
+            # (data reads fail with "No suitable object store", whatever is registered); the Arrow
+            # dataset bridge reads through delta-rs's own storage. Reported as the effective provider;
+            # tables needing reader features the bridge lacks (deletion vectors) fail clearly.
+            self.table_provider = "arrow_dataset"
 
         config = SessionConfig().with_information_schema(True)
         if target_partitions is not None:
@@ -373,6 +383,8 @@ class DataFusion(BaseEngine):
         self.catalog_name = None
         self.schema_name = None
         self.table_providers: Dict[str, str] = {}
+        #: Tables exposed through a lower-case column view (see `_expose_lowercase`).
+        self.lowercased_tables: set = set()
         self.table_versions: Dict[str, str] = {}
         self.version: str = f"{datafusion.__version__} (deltalake=={version('deltalake')})"
         effective = self.effective_settings()
@@ -380,6 +392,7 @@ class DataFusion(BaseEngine):
             {
                 "table_format": self.table_format,
                 "table_provider": self.table_provider,
+                "configured_table_provider": self.configured_table_provider,
                 "memory_pool": self.memory_pool,
                 "sqlglot_dialect": self.SQLGLOT_DIALECT,
             }
@@ -420,6 +433,7 @@ class DataFusion(BaseEngine):
         settings = {
             "lakebench.table_format": self.table_format,
             "lakebench.table_provider": self.table_provider,
+            "lakebench.configured_table_provider": self.configured_table_provider,
             "lakebench.memory_pool": self.memory_pool,
         }
         if self.table_providers:
@@ -441,21 +455,92 @@ class DataFusion(BaseEngine):
         - ``delta_table_provider``: the ``deltalake.DeltaTable`` FFI table provider.
         - ``arrow_dataset``: ``DeltaTable.to_pyarrow_dataset()`` via the Arrow dataset bridge.
         """
-        if self.ctx.table_exist(table_name):
-            self.ctx.deregister_table(table_name)
+        raw_name = f"__lakebench_raw_{table_name}"
         uri = self.table_uri(table_name)
-        if self.table_provider == "native_parquet":
-            self.ctx.register_parquet(table_name, uri)
+        provider = self.table_provider
+        delta_table = None
+        if provider == "native_parquet":
+            # DataFusion's own (merged) schema, read under a staging name.
+            staging = f"__lakebench_new_{table_name}"
+            self.ctx.register_parquet(staging, uri)
+            try:
+                names = [field.name for field in self.ctx.table(staging).schema()]
+            finally:
+                self.ctx.deregister_table(staging)
+            source = None
         else:
             from deltalake import DeltaTable
 
             delta_table = DeltaTable(uri, storage_options=self.storage_options or None)
-            if self.table_provider == "delta_table_provider":
-                self.ctx.register_table(table_name, delta_table)
+            names = list(delta_table.schema().to_arrow().names)
+            source = delta_table if provider == "delta_table_provider" else self._arrow_dataset(table_name, delta_table)
+        # Reading the schema and checking it happen before the earlier registration is replaced.
+        self._check_case_clashes(table_name, names)
+        for name in (table_name, raw_name):
+            if self.ctx.table_exist(name):
+                self.ctx.deregister_table(name)
+
+        def register(name: str) -> None:
+            if provider == "native_parquet":
+                self.ctx.register_parquet(name, uri)
+            elif provider == "delta_table_provider":
+                self.ctx.register_table(name, source)
             else:
-                self.ctx.register_dataset(table_name, delta_table.to_pyarrow_dataset())
+                self.ctx.register_dataset(name, source)
+
+        lowercased = any(name != name.lower() for name in names)
+        if lowercased:
+            register(raw_name)
+            try:
+                self._expose_lowercase(table_name, raw_name, names)
+            except Exception:
+                self.ctx.deregister_table(raw_name)  # no dangling raw table
+                raise
+        else:
+            register(table_name)  # lower-case tables: registered once, directly, as before
+        if delta_table is not None:
             self.table_versions[table_name] = str(delta_table.version())
-        self.table_providers[table_name] = self.table_provider
+        (self.lowercased_tables.add if lowercased else self.lowercased_tables.discard)(table_name)
+        if self.lowercased_tables:
+            self.extended_engine_metadata["column_names_lowercased"] = ",".join(sorted(self.lowercased_tables))
+        else:
+            self.extended_engine_metadata.pop("column_names_lowercased", None)
+        self.table_providers[table_name] = provider
+
+    @staticmethod
+    def _check_case_clashes(table_name: str, names) -> None:
+        lowered = [name.lower() for name in names]
+        clashes = sorted({name for name in lowered if lowered.count(name) > 1})
+        if clashes:
+            raise ValueError(
+                f"Table {table_name} has columns that differ only by case ({', '.join(clashes)}); "
+                "they cannot be exposed under lower-case names."
+            )
+
+    def _arrow_dataset(self, table_name: str, delta_table):
+        try:
+            return delta_table.to_pyarrow_dataset()
+        except Exception as error:
+            if type(error).__name__ != "DeltaProtocolError":
+                raise
+            raise ValueError(
+                f"DataFusion cannot read Delta table {table_name} through the Arrow dataset bridge: {error} "
+                "On s3:// this bridge is the only DataFusion path (deltalake's FFI provider cannot reach "
+                "DataFusion object stores), so tables with reader features such as deletion vectors are not "
+                "supported there; use DuckDB, or a copy of the table without those features."
+            ) from error
+
+    def _expose_lowercase(self, table_name: str, raw_name: str, names) -> None:
+        """Registers ``table_name`` as a view aliasing each column of ``raw_name`` to lower case.
+
+        DataFusion lower-cases unquoted identifiers, so tables written with upper-case column
+        names (e.g. by Spark/Databricks: ``L_SHIPDATE``) would not match the canonical queries.
+        A quoted identifier keeps the source case.
+        """
+        import datafusion
+
+        columns = [datafusion.col('"' + name.replace('"', '""') + '"').alias(name.lower()) for name in names]
+        self.ctx.register_view(table_name, self.ctx.table(raw_name).select(*columns))
 
     def load_parquet_to_delta(self, *args, **kwargs):
         raise NotImplementedError(
