@@ -115,3 +115,11 @@ including ClickBench, whose loader writes canonical types); row counts come from
 statistics, falling back to Parquet footers. Iceberg is reported as not verifiable until the
 Iceberg loader exists. `lakebench_api.verify_dataset` and runner `verify` jobs expose this;
 a dataset that does not verify exits 1.
+
+## Addendum (2026-12-02): schema differences warn by default
+
+`verify_dataset` and verify jobs take `schema_policy`: `"warn"` (default) reports schema
+differences as warnings (overall `passed_with_warnings`, exit 0) while keeping the schema
+check's per-table evidence (`enforced: false`); `"fail"` keeps the earlier strict behaviour.
+Completeness and row counts are always enforced. Requested by the user so datasets with the
+right tables and rows but differently typed or extra columns are usable.

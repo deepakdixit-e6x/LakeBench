@@ -34,7 +34,7 @@ from .config_schema import ConfigError
 
 MANIFEST_FILE = "_lakebench_manifest.json"
 DATASET_KEYS = ("datagen", "load", "verify")
-_VERIFY_FIELDS = {"benchmark_id", "location", "format", "scale", "tables", "levels", "storage_options"}
+_VERIFY_FIELDS = {"benchmark_id", "location", "format", "scale", "tables", "levels", "storage_options", "schema_policy"}
 #: With a load, verify reads the loaded tables; these come from the load and may not be set.
 _VERIFY_DERIVED = {"benchmark_id", "location", "format", "storage_options"}
 _DATAGEN_FIELDS = {"generator_id", "scale_factor", "output_format", "target", "options"}
@@ -255,6 +255,10 @@ def _validate_verify(verify: Mapping[str, Any], datagen, load) -> None:
         if output_format not in FORMATS:
             raise DatasetJobError(f"'verify.format' must be one of: {', '.join(FORMATS)}.")
         _object(verify.get("storage_options"), "verify.storage_options")
+    from .verification import SCHEMA_POLICIES
+
+    if verify.get("schema_policy", "warn") not in SCHEMA_POLICIES:
+        raise DatasetJobError(f"'verify.schema_policy' must be one of: {', '.join(SCHEMA_POLICIES)}.")
     levels = verify.get("levels")
     tables = verify.get("tables")
     try:
@@ -293,6 +297,7 @@ def _verify_request(job: Mapping[str, Any]) -> Dict[str, Any]:
             "scale": verify.get("scale"),
             "tables": verify.get("tables"),
             "levels": verify.get("levels"),
+            "schema_policy": verify.get("schema_policy", "warn"),
         }
     benchmark_id = load.get("benchmark_id") or _generator_spec((datagen or {}).get("generator_id")).benchmark_id
     return {
@@ -302,6 +307,7 @@ def _verify_request(job: Mapping[str, Any]) -> Dict[str, Any]:
         "scale": load.get("scale") if datagen is None else datagen.get("scale_factor"),
         "tables": verify.get("tables") or load.get("tables"),
         "levels": verify.get("levels"),
+        "schema_policy": verify.get("schema_policy", "warn"),
     }
 
 

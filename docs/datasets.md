@@ -151,8 +151,14 @@ on a local path or `s3://` URI without an engine:
 | `iceberg` | latest metadata file with a readable current snapshot | table schema (canonical types compared) | snapshot summary `total-records` (error with delete files) |
 
 The result (`lakebench.dataset_check/1`) has a per-check, per-table outcome and an overall
-`status`: `failed` if any check failed, else `error` if any table could not be read, else
-`passed`; `not_verifiable` when no check applied. An unreachable store is an `error`, never a
+`status`: `failed` if any enforced check failed, else `error` if any table could not be read, else
+`passed`; `not_verifiable` when no check applied.
+
+`schema_policy` decides how schema differences count. `"warn"` (default) keeps the schema check's
+evidence (`"enforced": false`) and lists one line per table in `warnings` (missing/extra
+columns, type differences); the overall status is then `passed_with_warnings`. `"fail"` makes
+schema differences fail verification. Missing tables, wrong row counts and unreadable data are
+never relaxed. An unreachable store is an `error`, never a
 pass. `check_dataset_files`/`verify_manifest` accept `storage_options` as well.
 
 ## Checks and evidence levels

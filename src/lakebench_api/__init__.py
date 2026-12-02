@@ -289,6 +289,8 @@ def verify_dataset(
     tables: Iterable[str] | None = None,
     levels: Iterable[str] | None = None,
     storage_options: Mapping[str, Any] | None = None,
+    schema_policy: str = "warn",
+    metadata_locations: Mapping[str, str] | None = None,
 ) -> dict:
     """Engine-independent dataset checks at a local path or s3:// URI (`lakebench.dataset_check/1`).
 
@@ -304,6 +306,8 @@ def verify_dataset(
         tables=tables,
         levels=levels,
         storage_options=storage_options,
+        schema_policy=schema_policy,
+        metadata_locations=metadata_locations,
     )
 
 
