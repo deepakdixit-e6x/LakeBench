@@ -152,6 +152,47 @@ def _version_or_none(package: str) -> Optional[str]:
         return None
 
 
+def _sql_string(value) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def duckdb_s3_secret_sql(storage_options: dict) -> str:
+    """``CREATE SECRET`` for DuckDB's S3 access from delta-rs style storage options.
+
+    With keys: KEY_ID/SECRET (and SESSION_TOKEN); otherwise the AWS credential chain. Region,
+    and for S3-compatible endpoints ENDPOINT (host[:port]), path-style URLs and USE_SSL.
+    """
+    from urllib.parse import urlparse
+
+    options = {str(k).lower(): v for k, v in (storage_options or {}).items() if v not in (None, "")}
+
+    def first(*names):
+        return next((options[n] for n in names if n in options), None)
+
+    key_id = first("aws_access_key_id", "access_key_id", "key")
+    secret = first("aws_secret_access_key", "secret_access_key", "secret")
+    token = first("aws_session_token", "session_token", "aws_token", "token")
+    region = first("aws_region", "region", "aws_default_region")
+    endpoint = first("aws_endpoint_url", "aws_endpoint", "endpoint_url", "endpoint")
+    parts = ["TYPE S3"]
+    if key_id and secret:
+        parts += [f"KEY_ID {_sql_string(key_id)}", f"SECRET {_sql_string(secret)}"]
+        if token:
+            parts.append(f"SESSION_TOKEN {_sql_string(token)}")
+    else:
+        parts.append("PROVIDER credential_chain")
+    if region:
+        parts.append(f"REGION {_sql_string(region)}")
+    if endpoint:
+        parsed = urlparse(endpoint if "://" in endpoint else f"https://{endpoint}")
+        parts += [
+            f"ENDPOINT {_sql_string(parsed.netloc)}",
+            "URL_STYLE 'path'",
+            f"USE_SSL {'false' if parsed.scheme == 'http' else 'true'}",
+        ]
+    return "CREATE OR REPLACE SECRET lakebench_s3 (" + ", ".join(parts) + ");"
+
+
 class DuckDB(BaseEngine):
     """Execute LakeBench workloads with an embedded DuckDB connection.
 
@@ -220,6 +261,8 @@ class DuckDB(BaseEngine):
             self.duckdb.sql(
                 f""" CREATE OR REPLACE SECRET onelake ( TYPE AZURE, PROVIDER ACCESS_TOKEN, ACCESS_TOKEN '{os.getenv("AZURE_STORAGE_TOKEN")}') ;"""
             )
+        elif self.schema_or_working_directory_uri.startswith(("s3://", "s3a://")):
+            self.duckdb.sql(duckdb_s3_secret_sql(self.storage_options))
 
         self.version: str = f"{version('duckdb')} (deltalake=={version('deltalake')})"
         self._configure_cost_inputs(

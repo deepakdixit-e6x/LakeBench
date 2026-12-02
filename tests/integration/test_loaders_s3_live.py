@@ -146,3 +146,26 @@ def test_iceberg_on_s3(tmp_path, s3):
         levels=["completeness", "row_count"], storage_options=options,
     )  # fmt: skip
     assert verified["status"] == "passed", verified
+
+
+def test_embedded_engines_query_spark_style_delta_on_s3(tmp_path, s3):
+    pytest.importorskip("duckdb")
+    pytest.importorskip("datafusion")
+    import deltalake
+    import pyarrow as pa
+
+    from lakebench.engines import DataFusion, DuckDB
+
+    bucket, options, fs = s3
+    opts = {**options, "AWS_S3_ALLOW_UNSAFE_RENAME": "true"}
+    deltalake.write_deltalake(
+        f"s3://{bucket}/t/region", pa.table({"R_REGIONKEY": pa.array(range(5), pa.int32()), "R_NAME": pa.array(list("abcde"))}),
+        storage_options=opts,
+    )  # fmt: skip
+    datafusion_engine = DataFusion(schema_or_working_directory_uri=f"s3://{bucket}/t", storage_options=options)
+    datafusion_engine.register_table("region")
+    assert datafusion_engine.ctx.sql("SELECT sum(r_regionkey) AS s FROM region").to_pylist() == [{"s": 10}]
+    assert datafusion_engine.table_providers["region"] == "arrow_dataset"
+    duckdb_engine = DuckDB(schema_or_working_directory_uri=f"s3://{bucket}/t", storage_options=options)
+    duckdb_engine.register_table("region")
+    assert duckdb_engine.duckdb.sql("SELECT sum(r_regionkey) FROM region").fetchall() == [(10,)]
