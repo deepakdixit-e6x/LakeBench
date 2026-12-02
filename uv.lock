@@ -2173,7 +2173,7 @@ wheels = [
     { url = "https://ms-feed-25.pkgs.visualstudio.com/6f084628-a36d-42cb-934d-057357e379dc/_packaging/49d7402f-07bb-4b18-a9ce-086e6e98a554/pypi/download/grpcio-tools/1.85.4/grpcio_tools-1.85.4-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:5bd6dfc9e3e15c91d28154b2c5a3f04391813ca9df637fd5be3eadd39505dafe", size = 3485037, upload-time = "2026-11-24T10:08:36Z" },
     { url = "https://ms-feed-25.pkgs.visualstudio.com/6f084628-a36d-42cb-934d-057357e379dc/_packaging/49d7402f-07bb-4b18-a9ce-086e6e98a554/pypi/download/grpcio-tools/1.85.4/grpcio_tools-1.85.4-cp310-cp310-win32.whl", hash = "sha256:a4a11a1b5d2a132765013bc948fd80040b095b2ce5c70a66fd3d0c34abe29bdc", size = 1044224, upload-time = "2026-11-24T10:08:38Z" },
     { url = "https://ms-feed-25.pkgs.visualstudio.com/6f084628-a36d-42cb-934d-057357e379dc/_packaging/49d7402f-07bb-4b18-a9ce-086e6e98a554/pypi/download/grpcio-tools/1.85.4/grpcio_tools-1.85.4-cp310-cp310-win_amd64.whl", hash = "sha256:59ba23bdb1243899392261c0df2f11b08daec3b7504c542600164e0d1e44532e", size = 1212759, upload-time = "2026-11-24T10:08:40Z" },
-    { url = "https://ms-feed-25.pkgs.visualstudio.com/6f084628-a36d-42cb-934d-057357e379dc/_packaging/49d7402f-07bb-4b18-a9ce-086e6e98a554/pypi/download/grpcio-tools/1.85.4/grpcio_tools-1.85.4-cp311-cp311-linux_armv7l.whl", hash = "sha256:195498b809304c3a6e645b35f9159cc8a911f90b4b352dde64a150b7dc9c1736", size = 2706701, upload-time = "2026-11-24T10:08:41Z" },
+    { url = "https://ms-feed-25.pkgs.visualstudio.com/6f084628-a36d-42cb-934d-057357e379dc/_packaging/49d7402f-07bb-4b18-a9ce-086e6e98a554/pypi/download/grpcio-tools/1.85.4/grpcio_tools-1.85.4-cp311-cp311-linux_armv7l.whl", hash = "sha256:195498b809304c3a6e645b35f9159cc8a911f90b4b352dde64a150b7dc9c1736", size = 2706701, upload-time = "2026-12-02T14:52:33Z" },
     { url = "https://ms-feed-25.pkgs.visualstudio.com/6f084628-a36d-42cb-934d-057357e379dc/_packaging/49d7402f-07bb-4b18-a9ce-086e6e98a554/pypi/download/grpcio-tools/1.85.4/grpcio_tools-1.85.4-cp311-cp311-macosx_11_0_universal2.whl", hash = "sha256:d1a6fbdcfc7d37dc2c63511cf6b14c680caf01636f799efac9403c8dd330e783", size = 5977898, upload-time = "2026-12-01T16:53:08Z" },
     { url = "https://ms-feed-25.pkgs.visualstudio.com/6f084628-a36d-42cb-934d-057357e379dc/_packaging/49d7402f-07bb-4b18-a9ce-086e6e98a554/pypi/download/grpcio-tools/1.85.4/grpcio_tools-1.85.4-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:63608243b37a7260131246f1dd00f738b363d7093d6a9d8acd0e2cd456b17c4b", size = 2746516, upload-time = "2026-11-24T10:08:45Z" },
     { url = "https://ms-feed-25.pkgs.visualstudio.com/6f084628-a36d-42cb-934d-057357e379dc/_packaging/49d7402f-07bb-4b18-a9ce-086e6e98a554/pypi/download/grpcio-tools/1.85.4/grpcio_tools-1.85.4-cp311-cp311-manylinux2014_i686.manylinux_2_17_i686.whl", hash = "sha256:a77f88fdd2f92ec7668583fd229a71958cc8d3592aacd2c97da71ad549569773", size = 3083797, upload-time = "2026-11-24T10:08:47Z" },
@@ -2389,7 +2389,7 @@ wheels = [
 
 [[package]]
 name = "lakebench"
-version = "2.2.0+e6.5"
+version = "2.2.0+e6.6"
 source = { editable = "." }
 dependencies = [
     { name = "fsspec" },
