@@ -1,6 +1,7 @@
 import hashlib
 import inspect
 import json
+import os
 import stat
 import subprocess
 from pathlib import Path
@@ -508,13 +509,29 @@ def test_packaged_binary_checksum_validation(tmp_path):
         TpcgenCli._validate_packaged_binary(binary)
 
 
-def test_packaged_binary_is_made_executable():
-    binary = Mock()
-    binary.stat.return_value.st_mode = stat.S_IRUSR | stat.S_IWUSR
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_packaged_binary_is_made_executable(tmp_path):
+    binary = tmp_path / "tpcgen-cli"
+    binary.write_bytes(b"")
+    binary.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
     TpcgenCli._ensure_executable(binary)
 
-    binary.chmod.assert_called_once_with(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    assert (
+        stat.S_IMODE(binary.stat().st_mode) == stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+    )
+
+
+def test_executable_binary_is_not_chmodded(monkeypatch):
+    # A non-root container user can execute a root-owned binary but cannot chmod it.
+    import lakebench.datagen._tpcgen_cli as module
+
+    binary = Mock()
+    monkeypatch.setattr(module.os, "access", lambda path, mode: True)
+
+    TpcgenCli._ensure_executable(binary)
+
+    binary.chmod.assert_not_called()
 
 
 def test_vendored_binary_checksums_match_provenance():

@@ -10,6 +10,9 @@ sorted when serialized, and lists are sorted by ID. Each release publishes the d
 the ``lakebench-service-catalog.json`` asset, with ``images`` naming the runner image that
 runs each engine, so a service can read it without Python or pulling any image.
 
+With a ``dataset`` image, ``images.generators`` and ``images.loaders`` map every generator
+and loader to it.
+
 ``engines[].dependencies.installed`` describes the environment that produced the
 document. The release document is produced in the base image, where no engine SDK is
 installed, so it is ``false`` for every engine there; ``images`` says where each engine runs.
@@ -29,6 +32,8 @@ SERVICE_CATALOG_FORMAT = "lakebench.service_catalog/1"
 
 #: Key of the image without engine extras in an images mapping.
 BASE_IMAGE_KEY = "base"
+#: Key of the dataset image (generators + loaders, no engine SDK) in an images mapping.
+DATASET_IMAGE_KEY = "dataset"
 
 
 class ServiceCatalogError(ValueError):
@@ -54,9 +59,20 @@ def _engine_images(engines: list[dict[str, Any]], images: Mapping[str, Any]) -> 
     if missing:
         raise ServiceCatalogError("No image for engine(s): " + ", ".join(missing) + ".")
     result: dict[str, Any] = {"engines": by_engine}
-    if BASE_IMAGE_KEY in images:
-        result[BASE_IMAGE_KEY] = images[BASE_IMAGE_KEY]
+    for key in (BASE_IMAGE_KEY, DATASET_IMAGE_KEY):
+        if key in images:
+            result[key] = images[key]
     return result
+
+
+def _dataset_images(document: dict[str, Any], images: Mapping[str, Any]) -> None:
+    """Every generator and loader runs in the dataset image (one image generates and loads)."""
+    ref = images.get(DATASET_IMAGE_KEY)
+    if ref is None:
+        return
+    generators = sorted(g["generator_id"] for b in document["benchmarks"] for g in b.get("generators", ()))
+    document["images"]["generators"] = {generator_id: ref for generator_id in generators}
+    document["images"]["loaders"] = {loader["loader_id"]: ref for loader in document["loaders"]}
 
 
 def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -94,6 +110,7 @@ def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, 
     }
     if images is not None:
         document["images"] = _engine_images(engines, images)
+        _dataset_images(document, images)
     return document
 
 

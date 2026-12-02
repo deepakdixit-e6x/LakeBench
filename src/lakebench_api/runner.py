@@ -7,6 +7,9 @@ file; nothing here knows about Docker, Kubernetes or the service. A plain Python
 
     python -m lakebench_api.runner --job job.json --events events.jsonl --result result.json
 
+Dataset jobs (generate and/or load data, no engine) use ``datagen``/``load`` sections instead
+of ``engine``/``workload``; see `lakebench_api.dataset_jobs`.
+
 Job file (`lakebench.job/1`)::
 
     {
@@ -149,6 +152,14 @@ def _plan(job: Mapping[str, Any]) -> RunPlan:
 def validate_job(job: Any) -> None:
     if not isinstance(job, Mapping) or job.get("schema") != JOB_SCHEMA:
         raise JobError(f"Job must be an object with schema {JOB_SCHEMA!r}.")
+    from .dataset_jobs import DatasetJobError, is_dataset_job, validate_dataset_job
+
+    if is_dataset_job(job):
+        try:
+            validate_dataset_job(job)
+        except DatasetJobError as error:
+            raise JobError(str(error)) from error
+        return
     engine = job.get("engine")
     if not isinstance(engine, Mapping) or not isinstance(engine.get("id"), str):
         raise JobError("'engine' must be an object with an 'id'.")
@@ -189,6 +200,21 @@ def run_job(
     validate_job(job)
     secrets: list = []
     environ = os.environ if environ is None else environ
+    from .dataset_jobs import is_dataset_job, run_dataset_job
+
+    if is_dataset_job(job):
+
+        def emit(event: Event) -> None:
+            if observer is not None:
+                observer(_scrub_event(event, secrets))
+
+        payload = run_dataset_job(
+            job,
+            emit=emit,
+            cancellation=cancellation,
+            resolve=lambda value: resolve_env_refs(value, environ, secrets),
+        )
+        return _scrub_obj(json.loads(dumps(payload)), secrets)
     engine_config = resolve_env_refs(job["engine"].get("config") or {}, environ, secrets)
     session_settings = resolve_env_refs(job.get("session_settings") or {}, environ, secrets) or None
     benchmark_config = None
@@ -303,9 +329,14 @@ def main(
         job = json.loads(text)
         validate_job(job)
         secrets: list = []
-        resolve_env_refs(job["engine"].get("config") or {}, environ, secrets)
-        resolve_env_refs((job["workload"].get("benchmark") or {}).get("config") or {}, environ, secrets)
-        resolve_env_refs(job.get("session_settings") or {}, environ, secrets)
+        if "engine" in job:
+            resolve_env_refs(job["engine"].get("config") or {}, environ, secrets)
+            resolve_env_refs((job["workload"].get("benchmark") or {}).get("config") or {}, environ, secrets)
+            resolve_env_refs(job.get("session_settings") or {}, environ, secrets)
+        else:
+            load = job.get("load") or {}
+            resolve_env_refs(load.get("storage_options") or {}, environ, secrets)
+            resolve_env_refs(load.get("source_storage_options") or {}, environ, secrets)
         observer = _JsonLinesObserver(args.events, secrets)
     except (OSError, json.JSONDecodeError, JobError) as error:
         print(f"Invalid job: {error}", file=sys.stderr)
@@ -340,15 +371,12 @@ def main(
         # runs promptly even while the engine SDK blocks the worker in native code.
         print(f"Stopped by signal {name} outside the query phase or on a repeated signal.", file=sys.stderr)
         observer.close()
-        code = write_result(
-            {
-                "schema": RESULT_SCHEMA,
-                "engine_id": job["engine"]["id"],
-                "outcome": "cancelled",
-                "cancel_reason": f"signal {name}",
-                "run": None,
-            }
-        )
+        payload = {"schema": RESULT_SCHEMA, "outcome": "cancelled", "cancel_reason": f"signal {name}"}
+        if "engine" in job:
+            payload.update(engine_id=job["engine"]["id"], run=None)
+        else:
+            payload.update(kind="dataset", datasets={})
+        code = write_result(payload)
         os._exit(code)
 
     def on_signal(signum, frame):

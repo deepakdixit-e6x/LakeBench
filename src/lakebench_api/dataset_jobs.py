@@ -1,0 +1,317 @@
+"""Dataset jobs: generate data and/or load it into a table format (ADR-0004), in the runner.
+
+A dataset job has a ``datagen`` section, a ``load`` section, or both (generate to a local
+folder, then load from there)::
+
+    {
+      "schema": "lakebench.job/1",
+      "datagen": {"generator_id": "tpch_tpcgen", "scale_factor": 100, "output_format": "parquet",
+                  "target": "/work/tpch_sf100", "options": {"num_threads": 8}},
+      "load": {"loader_id": "delta_rs", "target": "s3://bucket/tpch_sf100_delta",
+               "options": {"compression": "ZSTD"},
+               "storage_options": {"aws_access_key_id": {"$env": "AWS_ACCESS_KEY_ID"}, ...}},
+      "cleanup_generated": false
+    }
+
+Without ``datagen``, ``load`` names ``benchmark_id`` and ``source``. Engines are never
+involved. The result (``lakebench.job_result/1``, ``kind: "dataset"``) carries the generated
+and loaded dataset manifests; each manifest is also written next to its data as
+``_lakebench_manifest.json`` (``_``-prefixed, so loaders skip it).
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, Mapping, Optional
+
+from lakebench.execution import CancellationToken, Event
+
+from .config_schema import ConfigError
+
+MANIFEST_FILE = "_lakebench_manifest.json"
+DATASET_KEYS = ("datagen", "load")
+_DATAGEN_FIELDS = {"generator_id", "scale_factor", "output_format", "target", "options"}
+_LOAD_FIELDS = {
+    "loader_id",
+    "benchmark_id",
+    "source",
+    "target",
+    "scale",
+    "tables",
+    "options",
+    "storage_options",
+    "source_storage_options",
+    "check_row_counts",
+}
+
+
+class DatasetJobError(ValueError):
+    """The dataset section of a job is invalid (reported as an invalid job, exit 4)."""
+
+
+def is_dataset_job(job: Mapping[str, Any]) -> bool:
+    return any(key in job for key in DATASET_KEYS)
+
+
+def _object(value: Any, name: str) -> Mapping[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise DatasetJobError(f"'{name}' must be an object.")
+    return value
+
+
+def _generator_spec(generator_id: Any):
+    from .benchmarks._generators import GENERATORS
+
+    if not isinstance(generator_id, str) or generator_id not in GENERATORS:
+        raise DatasetJobError(f"'datagen.generator_id' must be one of: {', '.join(sorted(GENERATORS))}.")
+    return GENERATORS[generator_id]
+
+
+def _check_scale(spec, scale: Any) -> None:
+    if spec.kind == "fixed_download":
+        if scale is not None:
+            raise DatasetJobError(f"'datagen.scale_factor' must be null for {spec.generator_id} (a fixed dataset).")
+        return
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)) or scale <= 0:
+        raise DatasetJobError("'datagen.scale_factor' must be a positive number.")
+    if spec.benchmark_id == "dbolympics" and int(scale) != scale:
+        raise DatasetJobError("'datagen.scale_factor' must be a whole number for dbolympics.")
+
+
+def validate_dataset_job(job: Mapping[str, Any]) -> None:
+    """Validates the dataset sections (structure, generator and loader options) without running anything."""
+    from . import validate_generator_options, validate_loader_options
+    from .loaders import LOADERS
+
+    if "workload" in job or "engine" in job:
+        raise DatasetJobError("A job is either a benchmark job (engine + workload) or a dataset job, not both.")
+    datagen = job.get("datagen")
+    load = job.get("load")
+    if datagen is not None:
+        datagen = _object(datagen, "datagen")
+        unknown = sorted(set(datagen) - _DATAGEN_FIELDS)
+        if unknown:
+            raise DatasetJobError(f"Unknown datagen fields: {unknown}")
+        spec = _generator_spec(datagen.get("generator_id"))
+        _check_scale(spec, datagen.get("scale_factor"))
+        output_format = datagen.get("output_format", spec.default_output_format)
+        target = datagen.get("target")
+        if not isinstance(target, str) or not target:
+            raise DatasetJobError("'datagen.target' must be a local folder path.")
+        if "://" in target and not target.startswith("file://"):
+            raise DatasetJobError("'datagen.target' must be a local or mounted path: generators write locally.")
+        validate_generator_options(
+            spec.generator_id, _object(datagen.get("options"), "datagen.options"), output_format=output_format
+        )
+        if load is not None and output_format != "parquet":
+            raise DatasetJobError("Loading needs Parquet: set 'datagen.output_format' to 'parquet'.")
+    if load is not None:
+        load = _object(load, "load")
+        unknown = sorted(set(load) - _LOAD_FIELDS)
+        if unknown:
+            raise DatasetJobError(f"Unknown load fields: {unknown}")
+        loader_id = load.get("loader_id", "delta_rs")
+        if loader_id not in LOADERS:
+            raise DatasetJobError(f"'load.loader_id' must be one of: {', '.join(sorted(LOADERS))}.")
+        if not isinstance(load.get("target"), str) or not load["target"]:
+            raise DatasetJobError("'load.target' must be a local path or URI.")
+        if datagen is None:
+            if not isinstance(load.get("benchmark_id"), str) or not isinstance(load.get("source"), str):
+                raise DatasetJobError("Without 'datagen', 'load' needs 'benchmark_id' and 'source'.")
+        else:
+            generated_for = _generator_spec(datagen.get("generator_id")).benchmark_id
+            if load.get("benchmark_id") not in (None, generated_for):
+                raise DatasetJobError("'load.benchmark_id' differs from the generator's benchmark.")
+            if load.get("source") not in (None, datagen.get("target")):
+                raise DatasetJobError("With 'datagen', 'load.source' must be omitted (it is the datagen target).")
+        tables = load.get("tables")
+        if tables is not None and (not isinstance(tables, list) or not all(isinstance(t, str) for t in tables)):
+            raise DatasetJobError("'load.tables' must be a list of table names.")
+        if not isinstance(load.get("check_row_counts", True), bool):
+            raise DatasetJobError("'load.check_row_counts' must be true or false.")
+        for name in ("storage_options", "source_storage_options"):
+            _object(load.get(name), f"load.{name}")
+        validate_loader_options(loader_id, _object(load.get("options"), "load.options"))
+    if datagen is None and load is None:
+        raise DatasetJobError("A dataset job needs 'datagen', 'load' or both.")
+    if not isinstance(job.get("cleanup_generated", False), bool):
+        raise DatasetJobError("'cleanup_generated' must be true or false.")
+    if job.get("cleanup_generated") and (datagen is None or load is None):
+        raise DatasetJobError("'cleanup_generated' needs both 'datagen' and 'load'.")
+
+
+def _generator_class(class_path: str):
+    from .registry import load_object
+
+    return load_object(class_path)
+
+
+def create_generator(
+    generator_id: str,
+    *,
+    target: str,
+    scale_factor: Optional[float] = None,
+    output_format: Optional[str] = None,
+    options: Optional[Mapping[str, Any]] = None,
+):
+    """A generator instance for ``generator_id`` writing under the dataset root ``target``.
+
+    Every generator writes one folder per table under ``target`` (ClickBench: ``target/hits``).
+    """
+    from . import validate_generator_options
+
+    spec = _generator_spec(generator_id)
+    _check_scale(spec, scale_factor)
+    options = dict(options or {})
+    output_format = output_format or spec.default_output_format
+    validate_generator_options(generator_id, options, output_format=output_format)
+    cls = _generator_class(spec.generator_class_path)
+    target = os.path.abspath(target[len("file://") :] if target.startswith("file://") else target)
+    if generator_id in ("tpch_tpcgen", "tpcds_tpcgen"):
+        return cls(scale_factor=scale_factor, target_folder_uri=target, output_format=output_format, **options)
+    if generator_id == "dbolympics":
+        return cls(
+            executable=options["executable"],
+            scale_factor=int(scale_factor),
+            target_folder_uri=target,
+            seed=options.get("seed", 42),
+            num_threads=options.get("num_threads"),
+        )
+    return cls(target_mount_folder_uri=os.path.join(target, "hits"), **options)
+
+
+def _write_manifest(manifest: Any, location: str, storage_options: Optional[Mapping[str, Any]]) -> str:
+    from lakebench.loaders import storage
+
+    fs, root = storage.filesystem(location, storage_options)
+    path = f"{root.rstrip('/')}/{MANIFEST_FILE}"
+    with fs.open_output_stream(path) as handle:
+        handle.write(manifest.to_json().encode("utf-8"))
+    return storage.join(location, MANIFEST_FILE)
+
+
+def run_dataset_job(
+    job: Mapping[str, Any],
+    *,
+    emit: Callable[[Event], None],
+    cancellation: Optional[CancellationToken],
+    resolve: Callable[[Any], Any],
+) -> Dict[str, Any]:
+    """Runs the dataset stages; returns the result payload (not yet scrubbed).
+
+    ``resolve`` replaces ``{"$env": ...}`` references (and records secrets). Stage failures
+    (generator or load errors) give ``outcome: "failed"``; invalid input raises.
+    """
+    from lakebench.dataset.manifest import read_manifest
+    from lakebench.loaders import load_dataset
+
+    validate_dataset_job(job)
+    run_id = job.get("run_id") or uuid.uuid4().hex
+    started_at = datetime.now(timezone.utc)
+    seq = {"n": 0}
+
+    def event(phase: str, status: str, **payload: Any) -> None:
+        seq["n"] += 1
+        emit(
+            Event(
+                type="preparation_progress",
+                run_id=run_id,
+                seq=seq["n"],
+                at=datetime.now(timezone.utc),
+                phase=phase,
+                payload={"status": status, **payload},
+            )
+        )
+
+    datasets: Dict[str, Any] = {}
+    manifests: Dict[str, str] = {}
+    result: Dict[str, Any] = {
+        "schema": "lakebench.job_result/1",
+        "kind": "dataset",
+        "run_id": run_id,
+        "started_at": started_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        "datasets": datasets,
+        "manifest_locations": manifests,
+    }
+
+    def cancelled() -> bool:
+        return cancellation is not None and cancellation.cancelled
+
+    datagen = job.get("datagen")
+    load = job.get("load")
+    generated = None
+    stage = None
+    try:
+        if datagen is not None:
+            stage = "datagen"
+            event("datagen", "started", generator_id=datagen["generator_id"], scale_factor=datagen.get("scale_factor"))
+            generator = create_generator(
+                datagen["generator_id"],
+                target=datagen["target"],
+                scale_factor=datagen.get("scale_factor"),
+                output_format=datagen.get("output_format"),
+                options=datagen.get("options"),
+            )
+            generator.run()
+            generated = generator.dataset_manifest()
+            manifests["generated"] = _write_manifest(generated, datagen["target"], None)
+            datasets["generated"] = generated.to_dict()
+            event("datagen", "completed", tables=len(generated.tables), manifest_id=generated.manifest_id)
+        if load is not None and not cancelled():
+            stage = "load"
+            source = load.get("source") or datagen["target"]
+            benchmark_id = load.get("benchmark_id") or _generator_spec(datagen["generator_id"]).benchmark_id
+            source_storage = resolve(load.get("source_storage_options") or {}) or None
+            target_storage = resolve(load.get("storage_options") or {}) or None
+            if generated is None:
+                generated = _existing_manifest(source, source_storage, read_manifest)
+            event("load", "started", loader_id=load.get("loader_id", "delta_rs"), target=load["target"])
+            loaded = load_dataset(
+                benchmark_id,
+                source,
+                load["target"],
+                loader=load.get("loader_id", "delta_rs"),
+                options=load.get("options"),
+                scale=load.get("scale"),
+                tables=load.get("tables"),
+                source_manifest=generated,
+                source_storage_options=source_storage,
+                target_storage_options=target_storage,
+                check_row_counts=load.get("check_row_counts", True),
+            )
+            manifests["loaded"] = _write_manifest(loaded, load["target"], target_storage)
+            datasets["loaded"] = loaded.to_dict()
+            event("load", "completed", tables=len(loaded.tables), manifest_id=loaded.manifest_id)
+            if job.get("cleanup_generated"):
+                shutil.rmtree(datagen["target"])
+                event("cleanup", "completed", removed=datagen["target"])
+    except (ConfigError, DatasetJobError):
+        raise
+    except Exception as error:
+        result["outcome"] = "failed"
+        result["failed_stage"] = stage
+        result["error"] = f"{type(error).__name__}: {error}"
+        event(stage or "datagen", "failed", error=result["error"])
+        return result
+    result["outcome"] = "cancelled" if cancelled() else "completed"
+    if cancelled():
+        result["cancel_reason"] = cancellation.reason
+    return result
+
+
+def _existing_manifest(source: str, storage_options, read_manifest):
+    """The generator manifest next to ``source`` when present and local (lineage for load-only jobs)."""
+    from lakebench.loaders import storage
+
+    if not storage.is_local(source):
+        return None
+    path = os.path.join(storage.local_path(source), MANIFEST_FILE)
+    if not os.path.isfile(path):
+        return None
+    manifest = read_manifest(path)
+    return manifest if manifest.format == "parquet" else None

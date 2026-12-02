@@ -57,6 +57,43 @@ completed attempts are kept, and the result is still written. Outside the query 
 (connecting, loading) or on a second signal the runner stops immediately with exit 3 and a
 result whose `run` is null. Verified with `docker stop` on the DuckDB image.
 
+## Dataset jobs (generate and load, no engine)
+
+A job with `datagen` and/or `load` sections instead of `engine`/`workload` prepares data
+(ADR-0004). It runs in the **dataset image** (`…-dataset`: LakeBench, the API layer, the
+bundled `tpcgen-cli` on linux/amd64, and the loader extras), which needs no engine SDK.
+
+```json
+{
+  "schema": "lakebench.job/1",
+  "run_id": "tpch-sf100-delta",
+  "datagen": {"generator_id": "tpch_tpcgen", "scale_factor": 100, "output_format": "parquet",
+              "target": "/work/tpch_sf100", "options": {"num_threads": 16}},
+  "load": {"loader_id": "delta_rs", "target": "s3://bucket/tpch_sf100_delta",
+           "options": {"compression": "ZSTD", "target_file_size": 268435456},
+           "storage_options": {"aws_access_key_id": {"$env": "AWS_ACCESS_KEY_ID"},
+                               "aws_secret_access_key": {"$env": "AWS_SECRET_ACCESS_KEY"},
+                               "aws_region": "us-east-1"}},
+  "cleanup_generated": true
+}
+```
+
+- `datagen`: `generator_id`, `scale_factor` (`null` for ClickBench), `output_format`
+  (default `parquet`), `target` (a **local or mounted** folder: generators write locally),
+  `options` (generator options, validated against `describe generators`).
+- `load`: `loader_id` (default `delta_rs`), `target` (local path or `s3://`), `options`
+  (validated against `describe loaders`), `storage_options` / `source_storage_options`
+  (values may be `{"$env": ...}`; resolved values are secrets and scrubbed), `tables`,
+  `scale`, `check_row_counts`. Without `datagen`, also `benchmark_id` and `source`.
+- `cleanup_generated`: delete the generated files after a successful load.
+
+Both sections are validated before anything runs (exit 4). The result has `kind: "dataset"`,
+`datasets.generated` / `datasets.loaded` (dataset manifests) and `manifest_locations`; each
+manifest is also written next to its data as `_lakebench_manifest.json`. A failed stage
+gives `outcome: "failed"`, `failed_stage` and `error` (exit 2). Events are
+`preparation_progress` with `phase` `datagen`/`load`/`cleanup` and `payload.status`.
+A signal stops the job at once (exit 3); a load that is interrupted commits nothing.
+
 ## Images
 
 One image per engine extra keeps unrelated SDKs out (LB-EXT-03), plus a **base** image with no
@@ -115,7 +152,7 @@ One deterministic JSON document per build (sorted keys, no timestamps):
 | `loaders` | Loader descriptors (generated files to tables), sorted by ID |
 | `qualification` | The qualification matrix document |
 | `dataset_checks` | Dataset manifest schema, identity fields, formats, scale modes, checks |
-| `images` | Only with `--images`: `base` and, per engine, `{"extra", "image"}` |
+| `images` | Only with `--images`: `base`, `dataset`, per engine `{"extra", "image"}`, and `generators` / `loaders` (each mapped to the dataset image) |
 
 `engines[].dependencies.installed` describes the environment that produced the document. Each
 release generates the catalog in the base image, so it is `false` for every engine there;
