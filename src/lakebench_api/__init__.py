@@ -58,11 +58,13 @@ from .registry import (  # noqa: E402
     unregister_benchmark,
     unregister_engine,
 )
+from .service_catalog import SERVICE_CATALOG_FORMAT, ServiceCatalogError, build_service_catalog  # noqa: E402
 
 __all__ = [
     "DESCRIPTOR_VERSION",
     "EVIDENCE_STATES",
     "QUALIFICATION_FORMAT",
+    "SERVICE_CATALOG_FORMAT",
     "AuthAlternative",
     "BenchmarkDescriptor",
     "BenchmarkSpec",
@@ -83,6 +85,8 @@ __all__ = [
     "Evidence",
     "EvidenceCheck",
     "ScaleRange",
+    "ServiceCatalogError",
+    "build_service_catalog",
     "create_benchmark",
     "create_engine",
     "describe_benchmarks",

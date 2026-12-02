@@ -360,3 +360,10 @@ registering them later needs only a spec module.
    real `YYYY-MM-DD` dates. An engine spec may list each catalog provider once; unknown providers
    declared with conflicting protocols are reported with all of them. `CatalogDescriptor.to_dict()`
    includes the derived `implemented`.
+9. **Discovery without Python or engine SDKs**: each release publishes
+   `lakebench-service-catalog.json` (`lakebench.service_catalog/1`): engine and benchmark
+   descriptors with config JSON Schemas, catalog providers, the qualification matrix, dataset
+   checks, and the runner image for each engine. A base runner image (no engine extra) answers
+   `python -m lakebench_api describe ...` with the same data. The call direction is unchanged: the
+   service reads a file or runs the image; LakeBench still has no endpoint. The catalog carries
+   no timestamps, so the same build always produces the same bytes.

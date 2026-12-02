@@ -117,20 +117,42 @@ jobs:
         run: |
           tag="$TAG"
           : > digests.md
-          for extra in $ENGINE_EXTRAS; do
+          echo '{}' > images.json
+          # "base" has no engine extra: LakeBench plus the API layer, enough for `describe`.
+          for extra in base $ENGINE_EXTRAS; do
             ref="$IMAGE:${tag#v}-$extra"
-            docker build -f docker/runner/Dockerfile --build-arg EXTRAS="$extra" \
+            build_extras="$extra"
+            if [ "$extra" = base ]; then build_extras=""; fi
+            docker build -f docker/runner/Dockerfile --build-arg EXTRAS="$build_extras" \
               --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
               --label org.opencontainers.image.version="${tag#v}" -t "$ref" .
             docker push -q "$ref"
             digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")
             echo "| \`$extra\` | \`$digest\` |" >> digests.md
+            jq --arg k "$extra" --arg v "$digest" '. + {($k): $v}' images.json > images.tmp && mv images.tmp images.json
           done
           {
             echo "digests<<EOF"
             cat digests.md
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
+      - name: Generate the service catalog with the pushed base image
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          base="$(jq -r .base images.json)"
+          mkdir -p catalog
+          # Fails if any registered engine has no image for its extra.
+          docker run --rm -v "$PWD/images.json:/in/images.json:ro" "$base" \
+            describe catalog --images /in/images.json > catalog/lakebench-service-catalog.json
+          jq -e --arg v "$VERSION" \
+            '.schema == "lakebench.service_catalog/1" and .lakebench_version == $v and (.images.engines | length) > 0' \
+            catalog/lakebench-service-catalog.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: service-catalog
+          path: catalog/lakebench-service-catalog.json
+          if-no-files-found: error
 
   release:
     needs: [verify, build, images]
@@ -156,13 +178,16 @@ jobs:
             echo
             echo "## Runner images"
             echo
-            echo "| Engine extra | Image digest |"
+            echo "Engine-to-image mapping, config schemas and the qualification matrix: \`lakebench-service-catalog.json\`."
+            echo "The \`base\` image has no engine SDK and answers \`describe\` calls."
+            echo
+            echo "| Image (engine extra) | Image digest |"
             echo "|---|---|"
             printf '%s\n' "$DIGESTS"
             echo
             echo "## Artifacts"
             echo
-            echo "Wheels (manylinux x86_64 with bundled tpcgen; py3-none-any without), sdist, SHA256SUMS."
+            echo "Wheels (manylinux x86_64 with bundled tpcgen; py3-none-any without), sdist, lakebench-service-catalog.json, SHA256SUMS."
             echo
             echo "Qualification status: see docs/qualification.md at this commit. Nothing is live-qualified unless stated there."
           } > notes.md

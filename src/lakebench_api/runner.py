@@ -285,8 +285,13 @@ class _JsonLinesObserver:
             self._file.close()
 
 
-def main(argv: Optional[Sequence[str]] = None, environ: Optional[Mapping[str, str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Run one LakeBench job file.")
+def main(
+    argv: Optional[Sequence[str]] = None,
+    environ: Optional[Mapping[str, str]] = None,
+    *,
+    prog: Optional[str] = None,
+) -> int:
+    parser = argparse.ArgumentParser(prog=prog, description="Run one LakeBench job file.")
     parser.add_argument("--job", required=True, help="Path to the job JSON file, or '-' for stdin.")
     parser.add_argument("--events", help="Append events as JSON Lines to this file.")
     parser.add_argument("--result", help="Write the job result JSON to this file (default: stdout).")

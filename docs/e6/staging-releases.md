@@ -25,11 +25,17 @@ deployable package used by the benchmarking service.
    - checks `uv.lock` matches `pyproject.toml` (`--locked`) and runs the unit tests on Python
      3.8, 3.11 and 3.13;
    - builds the sdist, a manylinux x86_64 wheel (bundled tpcgen) and a `py3-none-any` wheel;
-   - builds and pushes one runner image per engine extra to
-     `ghcr.io/<owner>/lakebench-runner:<tag without v>-<extra>`, e.g. `2.2.0-e6.1-duckdb`
-     (see `docs/e6/runner.md`);
-   - publishes a GitHub Release with the wheels, sdist, `SHA256SUMS` and a table of image digests.
-4. Consumers pin the release tag/commit plus the runner image digest (LB-EXT-05); they must not
+   - builds and pushes the base runner image (no engine extra) and one runner image per engine
+     extra to `ghcr.io/<owner>/lakebench-runner:<tag without v>-<extra>`, e.g.
+     `2.2.0-e6.1-duckdb` and `2.2.0-e6.1-base` (see `docs/e6/runner.md`);
+   - runs `describe catalog` in the pushed base image with every image digest, producing
+     `lakebench-service-catalog.json` (engines, config schemas, benchmarks, qualification matrix,
+     engine-to-image mapping); the step fails if any engine has no image or the catalog's version
+     differs from the tag;
+   - publishes a GitHub Release with the wheels, sdist, the service catalog, `SHA256SUMS` and a
+     table of image digests.
+4. Consumers read `lakebench-service-catalog.json` from the release to discover engines and pick
+   images, and pin the release tag/commit plus the runner image digest (LB-EXT-05); they must not
    assume PyPI `lakebench` contains e6 changes. Re-running the workflow for an existing tag
    (`workflow_dispatch`) rebuilds images; pin digests, not tags.
 
