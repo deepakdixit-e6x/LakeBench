@@ -107,8 +107,51 @@ def test_object_store_filesystem_is_created_only_when_used(monkeypatch):
     assert calls == [("s3", {"client_kwargs": {"region_name": "us-east-1"}})]
 
 
-def test_duckdb_s3_secret_sql():
+def test_duckdb_s3_secret_options(monkeypatch):
     from lakebench.engines._object_store import duckdb_s3_secret_sql
+
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-south-1")
+    sql = duckdb_s3_secret_sql({"aws_access_key_id": "k", "aws_secret_access_key": "s"}, scope="s3://lake", name="x")
+    assert (
+        sql == "CREATE OR REPLACE SECRET x (TYPE S3, SCOPE 's3://lake', KEY_ID 'k', SECRET 's', REGION 'ap-south-1');"
+    )
+    public = duckdb_s3_secret_sql({"skip_signature": "true", "aws_region": "us-east-1"})
+    assert "KEY_ID" not in public and "credential_chain" not in public
+    vhost = duckdb_s3_secret_sql({"aws_region": "eu-west-1", "aws_endpoint_url": "https://s3.eu-west-1.amazonaws.com",
+                                  "aws_virtual_hosted_style_request": "true"})  # fmt: skip
+    assert "URL_STYLE 'vhost', USE_SSL true" in vhost
+
+
+def test_s3fs_public_bucket_and_object_store_only_keys():
+    from lakebench.engines._object_store import s3fs_options
+
+    assert s3fs_options({"skip_signature": "true", "timeout": "30s", "allow_invalid_certificates": "true"}) == {
+        "anon": True
+    }
+
+
+def test_datafusion_reports_unsupported_reader_features_clearly(tmp_path):
+    pytest.importorskip("datafusion")
+    deltalake = pytest.importorskip("deltalake")
+    from lakebench.engines import DataFusion
+
+    deltalake.write_deltalake(str(tmp_path / "region"), pa.table({"r_regionkey": [1]}),
+                              configuration={"delta.enableDeletionVectors": "true"})  # fmt: skip
+    engine = DataFusion(schema_or_working_directory_uri=str(tmp_path), delta_provider="arrow_dataset")
+    with pytest.raises(ValueError, match="deletion vectors"):
+        engine.register_table("region")
+    # The FFI provider (used for local paths by default) reads such tables.
+    engine = DataFusion(schema_or_working_directory_uri=str(tmp_path))
+    engine.register_table("region")
+    assert engine.ctx.sql("SELECT count(*) AS c FROM region").to_pylist() == [{"c": 1}]
+
+
+def test_duckdb_s3_secret_sql(monkeypatch):
+    from lakebench.engines._object_store import duckdb_s3_secret_sql
+
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
 
     keyed = duckdb_s3_secret_sql({"aws_access_key_id": "k'1", "aws_secret_access_key": "s", "aws_session_token": "t",
                                   "aws_region": "us-east-1", "aws_endpoint_url": "http://localhost:9000"})  # fmt: skip
@@ -175,6 +218,10 @@ def test_case_clash_leaves_previous_registration(tmp_path):
     with pytest.raises(ValueError, match="differ only by case"):
         engine.register_table("region")
     assert not engine.ctx.table_exist("__lakebench_raw_region")
+    # The earlier registration is untouched (the listing table still sees the new file; the
+    # point is that the name was not dropped).
+    assert engine.ctx.table_exist("region")
+    assert engine.table_providers["region"] == "native_parquet"
 
 
 def test_lowercased_metadata_tracks_reregistration(tmp_path):

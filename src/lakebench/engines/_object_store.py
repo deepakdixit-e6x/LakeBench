@@ -1,10 +1,11 @@
-"""One reading of S3 storage options for every embedded-engine path (s3fs, DuckDB, DataFusion).
+"""One reading of S3 storage options for the embedded-engine paths (s3fs, DuckDB).
 
 Storage options use delta-rs key names (``aws_access_key_id``, ``aws_region``,
 ``aws_endpoint_url``, ``aws_allow_http``, ...); the s3fs spellings ``key``/``secret``/``token``
 and ``profile`` are accepted too. Keys are case-insensitive.
 """
 
+import os
 from typing import Any, Dict, Mapping, Optional
 from urllib.parse import urlparse
 
@@ -18,7 +19,12 @@ _KEYS = {
     "endpoint": ("aws_endpoint_url", "aws_endpoint", "endpoint_url", "endpoint"),
     "allow_http": ("aws_allow_http", "allow_http"),
     "profile": ("aws_profile", "profile"),
+    "virtual_hosted": ("aws_virtual_hosted_style_request", "virtual_hosted_style_request"),
+    "skip_signature": ("aws_skip_signature", "skip_signature"),
 }
+#: Other delta-rs/object_store options that are not s3fs arguments (dropped for s3fs).
+_OBJECT_STORE_ONLY = {"allow_invalid_certificates", "timeout", "connect_timeout", "conditional_put",
+                      "unsigned_payload", "checksum", "imdsv1_fallback"}  # fmt: skip
 #: Every key this module understands (lower-case); others are delta-rs/engine specific.
 KNOWN_KEYS = {name for names in _KEYS.values() for name in names}
 
@@ -45,8 +51,11 @@ def s3_settings(storage_options: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
         "key_id": first("key_id"),
         "secret": first("secret"),
         "token": first("token"),
-        "region": first("region"),
+        # Like delta-rs, fall back to the environment's region when the options carry none.
+        "region": first("region") or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION"),
         "endpoint": endpoint,
+        "virtual_hosted": _truthy(first("virtual_hosted") or ""),
+        "skip_signature": _truthy(first("skip_signature") or ""),
         "allow_http": allow_http,
         "profile": first("profile"),
     }
@@ -66,6 +75,8 @@ def s3fs_options(storage_options: Optional[Mapping[str, Any]]) -> Dict[str, Any]
             kwargs["token"] = settings["token"]
     if settings["profile"]:
         kwargs["profile"] = settings["profile"]
+    if settings["skip_signature"]:
+        kwargs["anon"] = True
     client: Dict[str, Any] = dict((storage_options or {}).get("client_kwargs") or {})
     if settings["region"]:
         client["region_name"] = settings["region"]
@@ -79,7 +90,7 @@ def s3fs_options(storage_options: Optional[Mapping[str, Any]]) -> Dict[str, Any]
         lowered = str(name).lower()
         if lowered in KNOWN_KEYS or lowered == "client_kwargs":
             continue
-        if str(name) != lowered or lowered.startswith("aws_") or lowered == "conditional_put":
+        if str(name) != lowered or lowered.startswith("aws_") or lowered in _OBJECT_STORE_ONLY:
             continue
         kwargs[name] = value
     return kwargs
@@ -89,11 +100,21 @@ def _sql_string(value: Any) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def duckdb_s3_secret_sql(storage_options: Optional[Mapping[str, Any]]) -> str:
-    """``CREATE SECRET`` for DuckDB's S3 access (keys, else the AWS credential chain)."""
+def duckdb_s3_secret_sql(
+    storage_options: Optional[Mapping[str, Any]], scope: Optional[str] = None, name: str = "lakebench_s3"
+) -> str:
+    """``CREATE SECRET`` for DuckDB's S3 access (keys, else the AWS credential chain).
+
+    ``scope`` (e.g. ``s3://bucket``) limits the secret to that prefix, so reads of other buckets
+    keep DuckDB's defaults instead of this endpoint/credentials.
+    """
     settings = s3_settings(storage_options)
     parts = ["TYPE S3"]
-    if settings["key_id"] and settings["secret"]:
+    if scope:
+        parts.append(f"SCOPE {_sql_string(scope)}")
+    if settings["skip_signature"]:
+        pass  # public data: no credentials
+    elif settings["key_id"] and settings["secret"]:
         parts += [f"KEY_ID {_sql_string(settings['key_id'])}", f"SECRET {_sql_string(settings['secret'])}"]
         if settings["token"]:
             parts.append(f"SESSION_TOKEN {_sql_string(settings['token'])}")
@@ -109,23 +130,7 @@ def duckdb_s3_secret_sql(storage_options: Optional[Mapping[str, Any]]) -> str:
         parsed = urlparse(settings["endpoint"])
         parts += [
             f"ENDPOINT {_sql_string(parsed.netloc)}",
-            "URL_STYLE 'path'",
+            f"URL_STYLE '{'vhost' if settings['virtual_hosted'] else 'path'}'",
             f"USE_SSL {'false' if settings['allow_http'] else 'true'}",
         ]
-    return "CREATE OR REPLACE SECRET lakebench_s3 (" + ", ".join(parts) + ");"
-
-
-def datafusion_s3_store(bucket: str, storage_options: Optional[Mapping[str, Any]]):
-    """A DataFusion AmazonS3 object store for ``bucket``."""
-    from datafusion.object_store import AmazonS3
-
-    settings = s3_settings(storage_options)
-    return AmazonS3(
-        bucket_name=bucket,
-        region=settings["region"],
-        access_key_id=settings["key_id"],
-        secret_access_key=settings["secret"],
-        session_token=settings["token"],
-        endpoint=settings["endpoint"],
-        allow_http=settings["allow_http"],
-    )
+    return f"CREATE OR REPLACE SECRET {name} (" + ", ".join(parts) + ");"
