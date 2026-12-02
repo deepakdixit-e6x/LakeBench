@@ -151,3 +151,42 @@ def test_entrypoint_dispatch_keeps_the_original_job_interface(tmp_path):
     for args in (("run", "--job", missing), ("--job", missing)):
         proc = _cli(*args)
         assert proc.returncode == 4 and "Invalid job" in proc.stderr, args
+
+
+def test_describe_review_edge_cases(tmp_path):
+    # Not UTF-8: reported as invalid input, not a traceback.
+    bad = tmp_path / "bad.json"
+    bad.write_bytes(b"\xff\xfe{}")
+    proc = _cli("describe", "catalog", "--images", str(bad))
+    assert proc.returncode == 4 and "Invalid input" in proc.stderr and "Traceback" not in proc.stderr
+
+    # --output into a missing directory fails with exit 5 and leaves nothing behind.
+    target = tmp_path / "missing-dir" / "catalog.json"
+    proc = _cli("describe", "engines", "--output", str(target))
+    assert proc.returncode == 5 and not target.parent.exists()
+
+    # --output replaces an existing file with the complete document, readable by others.
+    out = tmp_path / "engines.json"
+    out.write_text("stale")
+    assert _cli("describe", "engines", "--output", str(out)).returncode == 0
+    assert json.loads(out.read_text())[0]["engine_id"]
+    assert out.stat().st_mode & 0o777 == 0o644
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".describe-")] == []
+
+
+def test_describe_tolerates_a_reader_that_closes_early():
+    proc = subprocess.run(
+        f"{sys.executable} -m lakebench_api describe catalog | head -c 1",
+        shell=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.stdout == "{"
+    assert "Broken pipe" not in proc.stderr and "Traceback" not in proc.stderr
+
+
+def test_run_usage_names_the_entrypoint():
+    proc = _cli("run")
+    assert proc.returncode == 2
+    assert "python -m lakebench_api run" in proc.stderr and "__main__.py" not in proc.stderr

@@ -32,7 +32,7 @@ def main(argv=None) -> int:
     from .runner import main as run_main
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    return run_main(argv)
+    return run_main(argv, prog="python -m lakebench_api run")
 
 
 if __name__ == "__main__":

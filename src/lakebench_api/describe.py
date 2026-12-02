@@ -5,15 +5,19 @@
 
 Works in an installation with no engine extras (the base runner image): every section
 comes from the ``describe_*`` functions, which never import SDKs, connect or read
-credentials. Output is deterministic JSON. Exit codes: 0 written, 4 invalid input
-(an unreadable or incomplete ``--images`` file), 5 output could not be written.
+credentials. Output is deterministic JSON; ``--output`` replaces the file atomically. Exit codes: 0 written
+(or the reader of stdout closed early), 4 invalid input (an unreadable, malformed or incomplete
+``--images`` file), 5 output could not be written.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import sys
+import tempfile
 from typing import Any, Callable, Optional, Sequence
 
 from . import (
@@ -24,7 +28,7 @@ from . import (
     describe_engines,
 )
 from .qualification import to_document
-from .service_catalog import ServiceCatalogError, build_service_catalog, dumps
+from .service_catalog import build_service_catalog, dumps
 
 EXIT_OK = 0
 EXIT_INVALID_INPUT = 4
@@ -64,18 +68,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             document = build_service_catalog(images)
         else:
             document = SECTIONS[args.what]()
-    except (OSError, json.JSONDecodeError, ServiceCatalogError) as error:
+    except (OSError, ValueError) as error:  # ValueError: bad JSON, bad UTF-8, ServiceCatalogError
         print(f"Invalid input: {error}", file=sys.stderr)
         return EXIT_INVALID_INPUT
 
     text = dumps(document)
+    if args.output:
+        # Write to a temporary file in the same directory, then rename: a failed write never
+        # leaves a truncated document behind for a later step to read.
+        directory = os.path.dirname(os.path.abspath(args.output))
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".describe-", suffix=".tmp", dir=directory)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+                os.chmod(tmp, 0o644)  # mkstemp creates 0600; the catalog is not secret
+                os.replace(tmp, args.output)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
+        except OSError as error:
+            print(f"Could not write output: {error}", file=sys.stderr)
+            return EXIT_OUTPUT_ERROR
+        return EXIT_OK
     try:
-        if args.output:
-            with open(args.output, "w", encoding="utf-8") as handle:
-                handle.write(text)
-        else:
-            sys.stdout.write(text)
-            sys.stdout.flush()
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader closed early (e.g. `| head`): not an error. Point stdout at devnull so the
+        # interpreter's final flush does not report the broken pipe again.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     except OSError as error:
         print(f"Could not write output: {error}", file=sys.stderr)
         return EXIT_OUTPUT_ERROR
