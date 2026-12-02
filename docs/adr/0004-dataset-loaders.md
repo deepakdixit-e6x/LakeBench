@@ -90,6 +90,14 @@ decoded as UTF-8; values that are not valid UTF-8 are decoded with U+FFFD replac
 single bad value cannot abort a 100M-row load, and the number of replaced values is
 recorded in the manifest.
 
+### 8. One dataset image and dataset jobs
+
+One image (`…-dataset`, extras `delta`, later `iceberg`) both generates and loads; on
+linux/amd64 it carries the bundled `tpcgen-cli`. The runner accepts dataset jobs
+(`datagen`, `load`, or both chained through a local folder) next to benchmark jobs; the
+service catalog maps every generator and loader to that image. The release smoke-tests the
+image with a TPC-H SF0.01 generate-and-load job.
+
 ## Consequences
 
 - `lakebench.loaders` (core, upstreamable: Maybe) holds sources, storage helpers and the

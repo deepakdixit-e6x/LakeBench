@@ -83,6 +83,10 @@ class TpcgenCli:
 
     @staticmethod
     def _ensure_executable(binary_path: Path) -> None:
+        # Change the mode only when needed: a non-owner (e.g. a non-root container user running
+        # a root-installed wheel) may execute the binary but cannot chmod it.
+        if os.access(binary_path, os.X_OK):
+            return
         binary_path.chmod(binary_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     def run(self, args: List[str]) -> subprocess.CompletedProcess:

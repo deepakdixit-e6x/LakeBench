@@ -23,6 +23,8 @@ permissions:
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/lakebench-runner
   ENGINE_EXTRAS: "duckdb datafusion e6data databricks_sql_warehouse snowflake trino clickhouse"
+  # Extras of the dataset image (generate + load). Iceberg joins here when its loader lands.
+  DATASET_EXTRAS: "delta"
 
 jobs:
   verify:
@@ -119,13 +121,22 @@ jobs:
           : > digests.md
           echo '{}' > images.json
           # "base" has no engine extra: LakeBench plus the API layer, enough for `describe`.
-          for extra in base $ENGINE_EXTRAS; do
+          # "dataset" generates and loads data (bundled tpcgen-cli + the loader extras), no engine.
+          for extra in base dataset $ENGINE_EXTRAS; do
             ref="$IMAGE:${tag#v}-$extra"
             build_extras="$extra"
             if [ "$extra" = base ]; then build_extras=""; fi
+            if [ "$extra" = dataset ]; then build_extras="$DATASET_EXTRAS"; fi
             docker build -f docker/runner/Dockerfile --build-arg EXTRAS="$build_extras" \
               --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
               --label org.opencontainers.image.version="${tag#v}" -t "$ref" .
+            if [ "$extra" = dataset ]; then
+              # Smoke-test before pushing, so a broken dataset image is never published.
+              work="$(mktemp -d)" && chmod 777 "$work"
+              printf '%s' '{"schema":"lakebench.job/1","datagen":{"generator_id":"tpch_tpcgen","scale_factor":0.01,"target":"/work/raw"},"load":{"target":"/work/delta"},"cleanup_generated":true}' > "$work/job.json"
+              docker run --rm -v "$work:/work" "$ref" run --job /work/job.json --result /work/result.json
+              jq -e '.outcome == "completed" and (.datasets.loaded.tables | length) == 8' "$work/result.json"
+            fi
             docker push -q "$ref"
             digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")
             echo "| \`$extra\` | \`$digest\` |" >> digests.md
@@ -146,7 +157,7 @@ jobs:
           docker run --rm -v "$PWD/images.json:/in/images.json:ro" "$base" \
             describe catalog --images /in/images.json > catalog/lakebench-service-catalog.json
           jq -e --arg v "$VERSION" \
-            '.schema == "lakebench.service_catalog/1" and .lakebench_version == $v and (.images.engines | length) > 0' \
+            '.schema == "lakebench.service_catalog/1" and .lakebench_version == $v and (.images.engines | length) > 0 and (.images.loaders | length) > 0' \
             catalog/lakebench-service-catalog.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -179,7 +190,7 @@ jobs:
             echo "## Runner images"
             echo
             echo "Engine-to-image mapping, config schemas and the qualification matrix: \`lakebench-service-catalog.json\`."
-            echo "The \`base\` image has no engine SDK and answers \`describe\` calls."
+            echo "The \`base\` image has no engine SDK and answers \`describe\` calls. The \`dataset\` image generates and loads data (\`datagen\`/\`load\` jobs)."
             echo
             echo "| Image (engine extra) | Image digest |"
             echo "|---|---|"

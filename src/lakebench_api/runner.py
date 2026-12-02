@@ -7,6 +7,9 @@ file; nothing here knows about Docker, Kubernetes or the service. A plain Python
 
     python -m lakebench_api.runner --job job.json --events events.jsonl --result result.json
 
+Dataset jobs (generate and/or load data, no engine) use ``datagen``/``load`` sections instead
+of ``engine``/``workload``; see `lakebench_api.dataset_jobs`.
+
 Job file (`lakebench.job/1`)::
 
     {
@@ -149,6 +152,14 @@ def _plan(job: Mapping[str, Any]) -> RunPlan:
 def validate_job(job: Any) -> None:
     if not isinstance(job, Mapping) or job.get("schema") != JOB_SCHEMA:
         raise JobError(f"Job must be an object with schema {JOB_SCHEMA!r}.")
+    from .dataset_jobs import DatasetJobError, is_dataset_job, validate_dataset_job
+
+    if is_dataset_job(job):
+        try:
+            validate_dataset_job(job)
+        except DatasetJobError as error:
+            raise JobError(str(error)) from error
+        return
     engine = job.get("engine")
     if not isinstance(engine, Mapping) or not isinstance(engine.get("id"), str):
         raise JobError("'engine' must be an object with an 'id'.")
@@ -180,6 +191,7 @@ def run_job(
     observer: Optional[Callable[[Event], None]] = None,
     cancellation: Optional[CancellationToken] = None,
     environ: Optional[Mapping[str, str]] = None,
+    progress: Optional[dict] = None,
 ) -> dict:
     """
     Runs one job in-process and returns the job result (JSON-serializable, secrets scrubbed).
@@ -189,6 +201,25 @@ def run_job(
     validate_job(job)
     secrets: list = []
     environ = os.environ if environ is None else environ
+    from .dataset_jobs import DatasetJobError, is_dataset_job, run_dataset_job
+
+    if is_dataset_job(job):
+
+        def emit(event: Event) -> None:
+            if observer is not None:
+                observer(_scrub_event(event, secrets))
+
+        try:
+            payload = run_dataset_job(
+                job,
+                emit=emit,
+                cancellation=cancellation,
+                resolve=lambda value: resolve_env_refs(value, environ, secrets),
+                progress=progress,
+            )
+        except DatasetJobError as error:
+            raise JobError(str(error)) from error
+        return _scrub_obj(json.loads(dumps(payload)), secrets)
     engine_config = resolve_env_refs(job["engine"].get("config") or {}, environ, secrets)
     session_settings = resolve_env_refs(job.get("session_settings") or {}, environ, secrets) or None
     benchmark_config = None
@@ -264,6 +295,29 @@ def run_job(
     return _scrub_obj(json.loads(dumps(payload)), secrets)
 
 
+def _terminate_children() -> None:
+    """Best effort on Linux: SIGTERM this process's direct children (e.g. a running tpcgen-cli).
+
+    ``os._exit`` does not stop child processes; in a container they end with it, but a runner
+    started on a host would leave them running.
+    """
+    parent = str(os.getpid())
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", encoding="utf-8") as handle:
+                fields = handle.read().rsplit(")", 1)[1].split()
+            if fields[1] == parent:
+                os.kill(int(entry), signal.SIGTERM)
+        except (OSError, IndexError, ValueError):
+            continue
+
+
 class _JsonLinesObserver:
     """Appends each event as one JSON line and flushes, so a crash loses at most one event."""
 
@@ -303,11 +357,16 @@ def main(
         job = json.loads(text)
         validate_job(job)
         secrets: list = []
-        resolve_env_refs(job["engine"].get("config") or {}, environ, secrets)
-        resolve_env_refs((job["workload"].get("benchmark") or {}).get("config") or {}, environ, secrets)
-        resolve_env_refs(job.get("session_settings") or {}, environ, secrets)
+        if "engine" in job:
+            resolve_env_refs(job["engine"].get("config") or {}, environ, secrets)
+            resolve_env_refs((job["workload"].get("benchmark") or {}).get("config") or {}, environ, secrets)
+            resolve_env_refs(job.get("session_settings") or {}, environ, secrets)
+        else:
+            load = job.get("load") or {}
+            resolve_env_refs(load.get("storage_options") or {}, environ, secrets)
+            resolve_env_refs(load.get("source_storage_options") or {}, environ, secrets)
         observer = _JsonLinesObserver(args.events, secrets)
-    except (OSError, json.JSONDecodeError, JobError) as error:
+    except (OSError, json.JSONDecodeError, JobError, ConfigError) as error:
         print(f"Invalid job: {error}", file=sys.stderr)
         return EXIT_INVALID_JOB
 
@@ -340,15 +399,18 @@ def main(
         # runs promptly even while the engine SDK blocks the worker in native code.
         print(f"Stopped by signal {name} outside the query phase or on a repeated signal.", file=sys.stderr)
         observer.close()
-        code = write_result(
-            {
-                "schema": RESULT_SCHEMA,
-                "engine_id": job["engine"]["id"],
-                "outcome": "cancelled",
-                "cancel_reason": f"signal {name}",
-                "run": None,
-            }
-        )
+        payload = {"schema": RESULT_SCHEMA, "outcome": "cancelled", "cancel_reason": f"signal {name}"}
+        if "engine" in job:
+            payload.update(engine_id=job["engine"]["id"], run=None)
+        else:
+            # Keep what finished (e.g. the generated manifest) and stop a running generator.
+            _terminate_children()
+            payload.update(
+                kind="dataset",
+                run_id=progress.get("run_id"),
+                datasets=_scrub_obj(json.loads(dumps(dict(progress.get("datasets") or {}))), secrets),
+            )
+        code = write_result(payload)
         os._exit(code)
 
     def on_signal(signum, frame):
@@ -360,10 +422,13 @@ def main(
         stop_now(name)
 
     outcome: dict = {}
+    progress: dict = {}
 
     def work():
         try:
-            outcome["result"] = run_job(job, observer=tracking_observer, cancellation=token, environ=environ)
+            outcome["result"] = run_job(
+                job, observer=tracking_observer, cancellation=token, environ=environ, progress=progress
+            )
         except BaseException as error:  # re-raised on the main thread
             outcome["error"] = error
 
