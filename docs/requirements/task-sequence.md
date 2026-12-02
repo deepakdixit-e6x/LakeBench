@@ -181,3 +181,4 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-02: release v2.2.0-e6.7 prepared (query sequences).
 - 2026-12-02: Iceberg loader (`pyiceberg`) and Iceberg verification; one dataset image with delta + iceberg (ADR-0004 addendum).
 - 2026-12-02: verify schema_policy (warn by default; passed_with_warnings).
+- 2026-12-03: release v2.2.0-e6.8 prepared (Iceberg loader, verification schema warnings).
