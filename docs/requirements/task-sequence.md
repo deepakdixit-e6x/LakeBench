@@ -171,3 +171,4 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-02: release v2.2.0-e6.2 prepared (service catalog, base image, generator and loader descriptors, Delta loader).
 - 2026-12-02: dataset jobs (`datagen`/`load`) and one `dataset` image that generates and loads; tpcgen-cli runs as a non-root user (no unconditional chmod).
 - 2026-12-02: release v2.2.0-e6.3 prepared (dataset image and dataset jobs).
+- 2026-12-02: `describe_queries` / `describe queries`: canonical and engine-rendered query sets per benchmark, scale and mode.

@@ -2,6 +2,8 @@
 
     python -m lakebench_api describe catalog [--images images.json] [--output FILE]
     python -m lakebench_api describe engines | benchmarks | generators | loaders | catalog-providers | qualification | dataset-checks
+    python -m lakebench_api describe queries --benchmark tpch --scale 1000 [--engine e6data] [--mode power_test]
+        [--catalog C --schema S] [--query q1 --query q2]
 
 Works in an installation with no engine extras (the base runner image): every section
 comes from the ``describe_*`` functions, which never import SDKs, connect or read
@@ -28,6 +30,7 @@ from . import (
     describe_engines,
     describe_generators,
     describe_loaders,
+    describe_queries,
 )
 from .qualification import to_document
 from .service_catalog import build_service_catalog, dumps
@@ -53,13 +56,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         prog="python -m lakebench_api describe",
         description="Print LakeBench discovery data as JSON (no engine SDKs needed).",
     )
-    parser.add_argument("what", choices=["catalog", *SECTIONS], help="'catalog' prints the whole service catalog.")
+    parser.add_argument(
+        "what", choices=["catalog", "queries", *SECTIONS], help="'catalog' prints the whole service catalog."
+    )
     parser.add_argument(
         "--images",
         help="catalog only: JSON file mapping each engine extra (and optionally 'base') to its runner image.",
     )
     parser.add_argument("--output", help="Write to this file instead of stdout.")
+    queries = parser.add_argument_group("queries", "Options for 'describe queries'.")
+    queries.add_argument("--benchmark", help="Benchmark ID (tpch, tpcds, clickbench, dbolympics).")
+    queries.add_argument("--scale", type=float, help="The data's generation scale (omit for ClickBench).")
+    queries.add_argument("--engine", help="Engine ID to render the SQL for (omit for canonical text only).")
+    queries.add_argument("--mode", default="query", choices=["query", "power_test"], help="Execution order.")
+    queries.add_argument("--catalog", help="Catalog to qualify table names with when rendering.")
+    queries.add_argument("--schema", help="Schema to qualify table names with when rendering.")
+    queries.add_argument("--query", action="append", help="Only this query ID (repeatable).")
     args = parser.parse_args(argv)
+
+    query_flags = ("benchmark", "scale", "engine", "catalog", "schema", "query")
+    if args.what == "queries":
+        if not args.benchmark:
+            parser.error("describe queries needs --benchmark.")
+    elif any(getattr(args, name) is not None for name in query_flags) or args.mode != "query":
+        parser.error("--benchmark/--scale/--engine/--mode/--catalog/--schema/--query apply to 'queries' only.")
 
     if args.images and args.what != "catalog":
         parser.error("--images applies to 'catalog' only.")
@@ -70,6 +90,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 with open(args.images, encoding="utf-8") as handle:
                     images = json.load(handle)
             document = build_service_catalog(images)
+        elif args.what == "queries":
+            scale = args.scale
+            if scale is not None and scale.is_integer():
+                scale = int(scale)
+            document = describe_queries(
+                args.benchmark,
+                scale=scale,
+                engine_id=args.engine,
+                mode=args.mode,
+                catalog=args.catalog,
+                schema=args.schema,
+                queries=args.query,
+            ).to_dict()
         else:
             document = SECTIONS[args.what]()
     except (OSError, ValueError) as error:  # ValueError: bad JSON, bad UTF-8, ServiceCatalogError

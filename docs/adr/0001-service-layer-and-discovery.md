@@ -377,3 +377,13 @@ registering them later needs only a spec module.
     published scale states whether the query set uses its own substitution parameters (TPC
     SF1/SF100 fall back to SF1000) and whether reference answers exist. Generators write files
     only; engines meet the data afterwards (queries over registered tables, or a load phase).
+11. **Queries are published, not only executed**: `describe_queries(benchmark_id, scale=,
+    engine_id=, mode=, catalog=, schema=, queries=)` (CLI `describe queries`) returns the
+    query set a run would execute: the order for the mode (power-test stream or registry), the
+    query-parameter scale actually used and whether it is a fallback (TPC SF1/SF100 use
+    SF1000 parameters), generator or upstream provenance, and per query the canonical source
+    text with its sha256 (equal to the pinned manifests). With an engine, each query is also
+    rendered exactly as the runner would send it (same code path as a run; a test compares it
+    with a real DuckDB benchmark), with the rewrite rules applied. Rendering never connects
+    or imports an engine SDK. Query text is not copied into the service catalog (it is large
+    and per engine); services call the API or the CLI.
