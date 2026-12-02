@@ -62,6 +62,8 @@ def describe_load_and_query(
     generation_scales: ScaleRange | None,
     reference_scales: Iterable[int] = (),
 ) -> BenchmarkDescriptor:
+    from ._generators import generator_descriptors
+
     """Descriptor for `_LoadAndQuery` benchmarks, with counts and modes read from the class registries."""
     return BenchmarkDescriptor(
         benchmark_id=benchmark_id,
@@ -78,6 +80,7 @@ def describe_load_and_query(
         canonical_query_scales=tuple(getattr(benchmark_class, "QUERY_SET_SCALE_FACTORS", None) or ()),
         reference_scales=tuple(reference_scales),
         workload_modes=tuple(benchmark_class.MODE_REGISTRY),
+        generators=generator_descriptors(benchmark_id),
     )
 
 

@@ -68,6 +68,8 @@ class ConfigField:
     forbidden_keys_ignore_case: bool = False
     #: For "object" fields: JSON types every value must have, e.g. ("string", "number").
     value_types: tuple[str, ...] = ()
+    #: For "array" fields: allowed string items (published as ``items.enum``; items unique).
+    item_enum: tuple[str, ...] | None = None
 
     def __post_init__(self):
         if self.name in (AUTH_FIELD, AUTH_METHOD_FIELD):
@@ -103,6 +105,10 @@ class ConfigField:
             schema["propertyNames"] = {"not": {"enum": list(self.forbidden_keys)}}
         if self.value_types:
             schema["additionalProperties"] = {"type": list(self.value_types)}
+        if self.item_enum is not None:
+            schema["items"] = {"type": "string", "enum": list(self.item_enum)}
+            schema["uniqueItems"] = True
+            schema["minItems"] = 1
         if self.secret:
             schema["writeOnly"] = True
             schema["x-lakebench-secret"] = True

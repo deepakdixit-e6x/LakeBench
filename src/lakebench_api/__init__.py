@@ -29,6 +29,10 @@ from .descriptors import (  # noqa: E402
     DependencyStatus,
     EngineCapabilities,
     EngineDescriptor,
+    GeneratorDescriptor,
+    GeneratorRequirements,
+    GeneratorTool,
+    PublishedScale,
     ScaleRange,
 )
 from .qualification import (  # noqa: E402
@@ -84,6 +88,10 @@ __all__ = [
     "EngineSpec",
     "Evidence",
     "EvidenceCheck",
+    "GeneratorDescriptor",
+    "GeneratorRequirements",
+    "GeneratorTool",
+    "PublishedScale",
     "ScaleRange",
     "ServiceCatalogError",
     "build_service_catalog",
@@ -94,11 +102,13 @@ __all__ = [
     "describe_compatibility",
     "describe_dataset_checks",
     "describe_engines",
+    "describe_generators",
     "register_benchmark",
     "register_engine",
     "unregister_benchmark",
     "unregister_engine",
     "validate_engine_config",
+    "validate_generator_options",
 ]
 
 
@@ -116,6 +126,44 @@ def describe_engines(*, include_unavailable: bool = True) -> list[EngineDescript
 def describe_benchmarks() -> list[BenchmarkDescriptor]:
     """Describes every registered benchmark, sorted by ID."""
     return [spec.describe(load_object(spec.benchmark_class_path)) for spec in benchmark_specs()]
+
+
+def describe_generators() -> list[GeneratorDescriptor]:
+    """Every registered benchmark's data generators, sorted by generator ID.
+
+    Generators are engine-independent: they write files to a local or mounted folder.
+    The same descriptors appear under ``BenchmarkDescriptor.generators``.
+    """
+    generators = [generator for benchmark in describe_benchmarks() for generator in benchmark.generators]
+    return sorted(generators, key=lambda generator: generator.generator_id)
+
+
+def validate_generator_options(
+    generator_id: str, options: Mapping[str, Any], *, output_format: str | None = None
+) -> None:
+    """Raises `ConfigError` if ``options`` do not satisfy the generator's options schema.
+
+    With ``output_format``, also rejects an unknown format and options that do not apply
+    to it (e.g. ``compression`` with ``"native"``). Messages never include option values.
+    """
+    from .benchmarks._generators import GENERATORS
+
+    spec = GENERATORS.get(generator_id)
+    if spec is None:
+        raise KeyError(f"Unknown generator '{generator_id}'. Known: {', '.join(sorted(GENERATORS))}.")
+    spec.options.validate(options, engine_id=generator_id, schema_id=spec.options_schema_id)
+    if output_format is None:
+        return
+    issues = []
+    if output_format not in spec.output_formats:
+        issues.append(ConfigIssue("output_format", f"must be one of: {', '.join(spec.output_formats)}"))
+    else:
+        for name in sorted(options):
+            formats = spec.option_formats.get(name)
+            if formats is not None and output_format not in formats:
+                issues.append(ConfigIssue(name, f"applies only to output format(s): {', '.join(formats)}"))
+    if issues:
+        raise ConfigError(generator_id, tuple(issues), kind="generator")
 
 
 def describe_catalogs() -> list[CatalogDescriptor]:
