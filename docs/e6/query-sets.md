@@ -42,8 +42,9 @@ acme-pov/
 - Ids: `^[a-z0-9_]{1,64}$`, unique, and not a built-in id of the benchmark (`q1`, `q14a`, ...),
   so built-in query-specific rewrite rules never touch custom SQL.
 - Limits: 500 queries, 1 MB per file, 64 MB per archive (uncompressed).
-- Overrides (`overrides/<engine_id>/<id>.sql`) are written in that engine's dialect and are only
-  table-qualified; they are reported as `override`.
+- Overrides (`overrides/<engine_id>/<id>.sql`) are the engine's own SQL and are sent exactly as
+  written (not parsed, translated or qualified), so they can use syntax SQLGlot does not model;
+  table names resolve as that engine resolves them. They are reported as `override`.
 - Identity: `query_set_id` is a sha256 over the manifest and every query/override text; runs
   record it with the set's name and version.
 
@@ -74,7 +75,7 @@ dbOlympics renderer (including its e6data rewrites).
 
 - Preview: `describe_queries(benchmark_id, engine_id=..., query_set=<source>)` or
   `describe queries --benchmark tpcds --query-set PATH --engine e6data`.
-- Run: a runner job with `"workload": {"query_set": {"path": "/work/acme.zip"}}` or
+- Run (the same checks as Validate: a set that does not validate never runs): a runner job with `"workload": {"query_set": {"path": "/work/acme.zip"}}` or
   `{"manifest": {...inline...}}`. The set is loaded and rendered for the job's engine before
   anything connects (problems: invalid job, exit 4); engines that resolve tables in a local
   session (DuckDB, DataFusion) get the referenced tables registered. Attempts carry

@@ -20,8 +20,8 @@ SQLGlot's generic dialect). The ``queries`` order is the run order.
 Rendering follows the built-in path: parse in the declared dialect, apply the benchmark's
 shared (``"*"``) rewrite rules and the target engine's shared rules, then translate to the
 engine's SQLGlot dialect with table qualification. Constructs SQLGlot cannot translate
-raise instead of producing SQL known to be wrong. Override files are written in the engine's
-own dialect and only qualified; results mark them ``override``. dbOlympics sets render
+raise instead of producing SQL known to be wrong. Override files are sent exactly as written
+(the engine's own SQL, table names as that engine resolves them); results mark them ``override``. dbOlympics sets render
 through the dbOlympics renderer (its e6data rewrites included).
 """
 
@@ -31,6 +31,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import zipfile
 from dataclasses import dataclass, field
@@ -146,6 +147,15 @@ def _files_from_source(source: Any) -> dict[str, bytes]:
     """Relative path -> bytes, from a folder, a zip path, zip bytes or a {path: content} mapping."""
     if isinstance(source, Mapping):
         return {str(k): (v.encode("utf-8") if isinstance(v, str) else bytes(v)) for k, v in source.items()}
+    try:
+        return _read_source(source)
+    except QuerySetError:
+        raise
+    except (zipfile.BadZipFile, OSError, RuntimeError, ValueError) as error:
+        raise QuerySetError([f"cannot read the query set: {type(error).__name__}: {error}"]) from error
+
+
+def _read_source(source: Any) -> dict[str, bytes]:
     if isinstance(source, (bytes, bytearray)):
         return _read_zip(io.BytesIO(bytes(source)))
     path = os.fspath(source)
@@ -209,8 +219,8 @@ def _decode(name: str, data: bytes, problems: list[str]) -> Optional[str]:
 def _manifest_problems(manifest: Any) -> list[str]:
     try:
         import jsonschema
-    except ImportError:  # pragma: no cover - jsonschema comes with the api extra
-        return []
+    except ImportError:
+        return ["manifest validation needs jsonschema (pip install lakebench[api])"]
     validator = jsonschema.Draft202012Validator(MANIFEST_SCHEMA)
     problems = []
     for error in sorted(validator.iter_errors(manifest), key=lambda e: list(e.absolute_path)):
@@ -267,7 +277,10 @@ def load_query_set(source: Any) -> QuerySet:
             problems.append(f"{where}: unknown SQLGlot dialect {dialect!r}")
         sql = entry.get("sql")
         if "file" in entry:
-            name = entry["file"].lstrip("./")
+            name = posixpath.normpath(entry["file"])
+            if name.startswith(("../", "/")) or name == "..":
+                problems.append(f"{where}: file {entry['file']} is outside the query set")
+                continue
             if name not in files:
                 problems.append(f"{where}: file {entry['file']} is missing")
                 continue
@@ -402,7 +415,9 @@ def _schema_problems(tree, dialect_key: str, schema: Mapping[str, Mapping[str, s
     return problems
 
 
-def _engine_classes(engine_ids: Iterable[str]) -> dict[str, Any]:
+def _engine_classes(engine_ids: Iterable[str], *, require_dependencies: bool = False) -> dict[str, Any]:
+    """``{engine_id: (spec, class)}``. With ``require_dependencies``, a missing SDK raises
+    `MissingDependenciesError` (naming the extra) before the class is imported."""
     from .queries import QueryError
     from .registry import get_engine_spec, load_object
 
@@ -412,6 +427,10 @@ def _engine_classes(engine_ids: Iterable[str]) -> dict[str, Any]:
             spec = get_engine_spec(engine_id)
         except KeyError as error:
             raise QueryError(str(error)) from error
+        if require_dependencies:
+            from . import _verify_spec_dependencies
+
+            _verify_spec_dependencies(spec)
         classes[engine_id] = (spec, load_object(spec.engine_class_path))
     return classes
 
@@ -435,11 +454,8 @@ def render_custom_query(
     target = engine_class.SQLGLOT_DIALECT
     override = query.overrides.get(engine_id)
     if override is not None:
-        tree = _parse(override, target)
-        rendered = qualify_tables(tree, catalog=catalog, db=schema, dialect=target).sql(
-            target, normalize=False, pretty=True, unsupported_level=ErrorLevel.RAISE
-        )
-        return rendered, ("override",), True
+        # Sent exactly as written: overrides exist for SQL that translation cannot express.
+        return override, ("override",), True
     source_key = _sqlglot_dialect(query.dialect)
     tree = _parse(query.sql, source_key)
     benchmark_class = load_object(get_benchmark_spec(query_set.benchmark_id).benchmark_class_path)
@@ -534,21 +550,8 @@ def validate_query_set(
             "problems": [],
             "engines": {},
         }
-        parsed = True
-        try:
-            tree = _parse(query.sql, _sqlglot_dialect(query.dialect))
-        except Exception as error:
-            parsed = False
-            entry["problems"].append(f"parse: {_clean(error)}")
-        else:
-            schema_issues = _schema_problems(tree, _sqlglot_dialect(query.dialect), table_schema)
-            for key, values in schema_issues.items():
-                label = {
-                    "unknown_tables": "unknown tables",
-                    "unknown_columns": "unknown columns",
-                    "qualified_tables": "table names must be unqualified (LakeBench qualifies them per engine)",
-                }[key]
-                entry["problems"].append(f"{label}: {', '.join(values)}")
+        entry["problems"].extend(query_problems(query, table_schema))
+        parsed = not any(problem.startswith("parse:") for problem in entry["problems"])
         for engine_id, (spec, cls) in classes.items():
             if engine_id in pair_problems:
                 entry["engines"][engine_id] = {"status": "error", "error": pair_problems[engine_id]}
@@ -605,17 +608,48 @@ def main(argv=None) -> int:
     return 0 if report["valid"] else 1
 
 
-def referenced_tables(query_set: QuerySet) -> list[str]:
-    """Benchmark tables the set's queries read (CTE names excluded), sorted."""
+def tables_read(sql: str, dialect_key: str) -> Optional[set[str]]:
+    """Lower-case names of the base tables ``sql`` reads (CTEs resolved per scope); None if unparseable."""
+    import sqlglot
     from sqlglot import exp
+    from sqlglot.optimizer.scope import traverse_scope
 
-    schema = benchmark_schema(query_set.benchmark_id)
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect_key)
+    except Exception:
+        return None
     tables = set()
-    for query in query_set.queries:
-        try:
-            tree = _parse(query.sql, _sqlglot_dialect(query.dialect))
-        except Exception:
-            continue
-        ctes = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
-        tables |= {t.name.lower() for t in tree.find_all(exp.Table) if t.name and t.name.lower() not in ctes}
-    return sorted(tables & set(schema))
+    for scope in traverse_scope(tree):
+        for source in scope.sources.values():
+            if isinstance(source, exp.Table) and source.name:
+                tables.add(source.name.lower())
+    return tables
+
+
+def tables_to_register(query_set: QuerySet, rendered: Mapping[str, str], engine_dialect: str) -> list[str]:
+    """Benchmark tables the SQL that will run reads; every benchmark table if some SQL cannot be parsed."""
+    schema = set(benchmark_schema(query_set.benchmark_id))
+    needed: set[str] = set()
+    for sql in rendered.values():
+        read = tables_read(sql, engine_dialect)
+        if read is None:  # e.g. an override in syntax SQLGlot does not parse: register everything
+            return sorted(schema)
+        needed |= read
+    return sorted(needed & schema)
+
+
+def query_problems(query: CustomQuery, schema: Mapping[str, Mapping[str, str]]) -> list[str]:
+    """Problems with one query's source SQL (parse, statement kind, tables, columns, qualification)."""
+    try:
+        tree = _parse(query.sql, _sqlglot_dialect(query.dialect))
+    except Exception as error:
+        return [f"parse: {_clean(error)}"]
+    problems = []
+    labels = {
+        "unknown_tables": "unknown tables",
+        "unknown_columns": "unknown columns",
+        "qualified_tables": "table names must be unqualified (LakeBench qualifies them per engine)",
+    }
+    for key, values in _schema_problems(tree, _sqlglot_dialect(query.dialect), schema).items():
+        problems.append(f"{labels[key]}: {', '.join(values)}")
+    return problems

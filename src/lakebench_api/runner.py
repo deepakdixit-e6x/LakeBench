@@ -204,10 +204,22 @@ def _query_set_source(spec: Any):
 
 
 def _query_set_workload(spec: Mapping[str, Any], engine_id: str, engine) -> Any:
-    """Loads the set and renders every query for the job's engine; problems are invalid-job errors."""
+    """Loads, checks and renders the set for the job's engine; every problem is an invalid-job error.
+
+    Returns ``(query_set, workload, rendered_sql_by_id, engine_dialect)``.
+    """
     from lakebench.execution import QuerySpec, Workload
 
-    from .query_sets import QuerySetError, _check_engine_pair, _engine_classes, load_query_set, render_custom_query
+    from .queries import QueryError
+    from .query_sets import (
+        QuerySetError,
+        _check_engine_pair,
+        _engine_classes,
+        benchmark_schema,
+        load_query_set,
+        query_problems,
+        render_custom_query,
+    )
 
     try:
         query_set = load_query_set(_query_set_source(spec))
@@ -215,13 +227,21 @@ def _query_set_workload(spec: Mapping[str, Any], engine_id: str, engine) -> Any:
         raise JobError(str(error)) from error
     if spec.get("benchmark_id") not in (None, query_set.benchmark_id):
         raise JobError(f"The query set is for {query_set.benchmark_id}, not {spec['benchmark_id']}.")
-    (engine_spec, engine_class) = _engine_classes([engine_id])[engine_id]
+    # The same per-query checks as validate_query_set: a set that does not validate never runs.
+    schema_map = benchmark_schema(query_set.benchmark_id)
+    invalid = [f"{q.query_id}: {problem}" for q in query_set.queries for problem in query_problems(q, schema_map)]
+    if invalid:
+        raise JobError(f"Query set {query_set.name} is invalid:\n" + "\n".join(invalid))
+    try:
+        (engine_spec, engine_class) = _engine_classes([engine_id], require_dependencies=True)[engine_id]
+    except QueryError as error:
+        raise JobError(str(error)) from error
     catalog = getattr(engine, "catalog_name", None) if engine is not None else None
     schema = getattr(engine, "schema_name", None) if engine is not None else None
     problem = _check_engine_pair(query_set, engine_id, engine_spec, engine_class, None, None)
     if problem:
         raise JobError(problem + ".")
-    specs, problems = [], []
+    specs, problems, rendered_by_id = [], [], {}
     for query in query_set.queries:
         try:
             rendered, rules, is_override = render_custom_query(
@@ -230,6 +250,7 @@ def _query_set_workload(spec: Mapping[str, Any], engine_id: str, engine) -> Any:
         except Exception as error:
             problems.append(f"{query.query_id}: {type(error).__name__}: {error}")
             continue
+        rendered_by_id[query.query_id] = rendered
         specs.append(QuerySpec.from_sql(query.query_id, rendered, source_sql=query.sql, source_dialect=query.dialect))
     if problems:
         raise JobError(f"Query set {query_set.name} does not render for {engine_id}:\n" + "\n".join(problems))
@@ -239,9 +260,10 @@ def _query_set_workload(spec: Mapping[str, Any], engine_id: str, engine) -> Any:
         "query_set_version": query_set.version or "",
         "benchmark_id": query_set.benchmark_id,
     }
-    return query_set, Workload(
+    workload = Workload(
         workload_id=f"query_set:{query_set.name}", kind="custom", queries=tuple(specs), metadata=metadata
     )
+    return query_set, workload, rendered_by_id, engine_class.SQLGLOT_DIALECT
 
 
 def run_job(
@@ -318,13 +340,15 @@ def run_job(
             if result is None:
                 raise JobError("The job ran no queries (empty query list?).")
         elif "query_set" in workload_spec:
-            query_set, workload = _query_set_workload(workload_spec["query_set"], job["engine"]["id"], engine)
+            query_set, workload, rendered_by_id, dialect = _query_set_workload(
+                workload_spec["query_set"], job["engine"]["id"], engine
+            )
             if getattr(engine, "REQUIRES_TABLE_REGISTRATION", False):
                 # Engines that resolve tables in a local session (DuckDB, DataFusion) need the
-                # benchmark tables the set reads registered first, as built-in benchmarks do.
-                from .query_sets import referenced_tables
+                # benchmark tables the SQL that runs reads (overrides included) registered first.
+                from .query_sets import tables_to_register
 
-                for table in referenced_tables(query_set):
+                for table in tables_to_register(query_set, rendered_by_id, dialect):
                     engine.register_table(table)
             session = open_session(engine, session_settings)
             try:

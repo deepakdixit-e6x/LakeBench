@@ -16,7 +16,9 @@ the user.
    not reuse built-in ids, so query-specific rules never apply. Untranslatable constructs
    raise instead of producing wrong SQL.
 4. **Per-engine overrides** (`overrides/<engine_id>/<id>.sql`) for queries translation cannot
-   express; they are marked `override` in validation and results.
+   express; they are sent exactly as written (no parsing, translation or qualification) and
+   marked `override` in validation and results. Embedded engines register the tables the SQL
+   that actually runs reads (all benchmark tables if that SQL cannot be parsed).
 5. **Validation collects every problem** (set-level and per query, per engine) and never stops
    at the first; runs refuse sets that do not render before connecting.
 6. **Runs use the execution machinery as custom workloads**: one job per engine with the same

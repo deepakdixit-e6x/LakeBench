@@ -315,10 +315,13 @@ def _describe_custom(benchmark_id, source, scale, engine_id, mode, catalog, sche
         if isinstance(queries, str):
             raise QueryError("queries must be a list of query IDs, e.g. ['q1'].")
         by_id = {q.query_id: q for q in query_set.queries}
-        unknown = sorted(set(queries) - set(by_id))
-        if unknown:
-            raise QueryError(f"Unknown queries in {query_set.name}: {', '.join(unknown)}.")
-        selected = [by_id[name] for name in queries]
+        expanded = []
+        for name in queries:
+            expanded.extend(by_id if name == "*" else [name])
+        unknown = sorted(set(expanded) - set(by_id))
+        if not expanded or unknown:
+            raise QueryError(f"Unknown queries in {query_set.name}: {', '.join(unknown) or '(none given)'}.")
+        selected = [by_id[name] for name in expanded]
     dialect = None
     engine = None
     if engine_id is not None:
@@ -328,6 +331,10 @@ def _describe_custom(benchmark_id, source, scale, engine_id, mode, catalog, sche
             raise QueryError(problem + ".")
         engine = (spec, cls)
         dialect = cls.SQLGLOT_DIALECT
+        from lakebench.engines.e6data import E6Data
+
+        if benchmark_id == "dbolympics" and issubclass(cls, E6Data):
+            dialect = "e6data (dbOlympics renderer, Spark-based)"
     described = []
     for position, query in enumerate(selected, start=1):
         rendered, rules = None, ()
