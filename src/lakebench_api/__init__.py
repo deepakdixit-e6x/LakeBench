@@ -36,6 +36,7 @@ from .descriptors import (  # noqa: E402
     LoaderDescriptor,
     PublishedScale,
     QueryDescriptor,
+    QuerySequence,
     QuerySetDescriptor,
     ScaleRange,
 )
@@ -99,6 +100,7 @@ __all__ = [
     "LoaderDescriptor",
     "PublishedScale",
     "QueryDescriptor",
+    "QuerySequence",
     "QuerySetDescriptor",
     "ScaleRange",
     "ServiceCatalogError",
@@ -208,6 +210,7 @@ def describe_queries(
     schema: str | None = None,
     queries: Iterable[str] | None = None,
     query_set: Any = None,
+    sequence: str | None = None,
 ) -> QuerySetDescriptor:
     """The SQL a run would execute (canonical source, and rendered for ``engine_id``), in order.
 
@@ -227,6 +230,7 @@ def describe_queries(
         schema=schema,
         queries=queries,
         query_set=query_set,
+        sequence=sequence,
     )
 
 

@@ -387,3 +387,10 @@ registering them later needs only a spec module.
     with a real DuckDB benchmark), with the rewrite rules applied. Rendering never connects
     or imports an engine SDK. Query text is not copied into the service catalog (it is large
     and per engine); services call the API or the CLI.
+12. **Query sequences are listed and fetchable**: `BenchmarkDescriptor.query_sequences` lists
+    `query` (registry order) and, for TPC-H/TPC-DS, one `stream_<n>` per stored official stream
+    (TPC-H 0-40, TPC-DS 0-20), with the query count and whether a run executes it (`query` and
+    the power test's stream 0). `describe_queries(sequence=...)` (CLI `--sequence`,
+    `--output-dir` for files) returns any of them. Streams other than 0 are the official order of
+    the stored stream 0 text (TPC kits also vary substitution parameters per stream); results say
+    so in `sequence_note`. Running other streams is not offered.

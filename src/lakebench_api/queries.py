@@ -80,12 +80,33 @@ def _check_scale(benchmark_id: str, scale: Optional[float]) -> Optional[float]:
     return int(scale) if float(scale).is_integer() else float(scale)
 
 
-def _order(benchmark_class, mode: str) -> list[tuple[Optional[str], str]]:
-    """``(progress, query_id)`` in execution order: registry order, or the power-test stream."""
+def _order(benchmark_class, mode: str, stream: Optional[int] = None) -> list[tuple[Optional[str], str]]:
+    """``(progress, query_id)`` in execution order: registry order, or a power-test stream."""
     streams = getattr(benchmark_class, "QUERY_STREAMS", ())
     if mode == "power_test" and streams:
-        return list(benchmark_class._query_plan_for_stream(benchmark_class.POWER_TEST_STREAM))
+        number = benchmark_class.POWER_TEST_STREAM if stream is None else stream
+        return list(benchmark_class._query_plan_for_stream(number))
     return [(None, name) for name in benchmark_class.QUERY_REGISTRY]
+
+
+def _resolve_sequence(benchmark_class, benchmark_id: str, mode: str, sequence: Optional[str]):
+    """``(mode, stream, sequence_id, note)`` for a ``sequence`` id from `BenchmarkDescriptor.query_sequences`."""
+    from .benchmarks._common import query_sequences
+
+    available = {seq.sequence_id: seq for seq in query_sequences(benchmark_class)}
+    if sequence is None:
+        streams = getattr(benchmark_class, "QUERY_STREAMS", ()) or ()
+        if mode == "power_test" and streams:
+            sequence = f"stream_{benchmark_class.POWER_TEST_STREAM}"
+        else:
+            sequence = "query"
+        chosen = available[sequence]
+        return mode, chosen.stream, sequence, None
+    if sequence not in available:
+        raise QueryError(f"Unknown {benchmark_id} sequence {sequence!r}. Known: {', '.join(available)}.")
+    chosen = available[sequence]
+    note = None if chosen.runnable else chosen.description
+    return chosen.mode, chosen.stream, sequence, note
 
 
 def _tpc_package(benchmark_id: str, query_scale: int) -> str:
@@ -181,8 +202,14 @@ def describe_queries(
     schema: Optional[str] = None,
     queries: Optional[Iterable[str]] = None,
     query_set: Any = None,
+    sequence: Optional[str] = None,
 ) -> QuerySetDescriptor:
     """The queries a run of ``benchmark_id`` would execute, in order, optionally rendered for an engine.
+
+    ``sequence`` picks one of `BenchmarkDescriptor.query_sequences` (``query``, ``stream_<n>``);
+    it sets the mode, so ``mode`` must stay at its default or agree with it. Streams other than
+    the power test's are listed for inspection: their order is official, their query text is the
+    stored stream 0 output (``sequence_note`` says so).
 
     ``scale`` is the data's generation scale. TPC-H/TPC-DS ship query parameters for SF1000
     and SF10000; other scales (and ``None``) use the SF1000 set and report
@@ -195,8 +222,28 @@ def describe_queries(
     if mode not in MODES:
         raise QueryError(f"mode must be one of: {', '.join(MODES)}.")
     if query_set is not None:
+        if sequence not in (None, "as_listed"):
+            raise QueryError("A custom query set has one sequence: its manifest order ('as_listed').")
         return _describe_custom(benchmark_id, query_set, scale, engine_id, mode, catalog, schema, queries)
     benchmark_class = _benchmark_class(benchmark_id)
+    if queries is not None and not isinstance(queries, str):
+        queries = list(queries)  # iterated more than once below
+    explicit_list = queries is not None and not isinstance(queries, str) and queries != ["*"]
+    if sequence == "as_listed":
+        if not explicit_list:
+            raise QueryError("sequence 'as_listed' describes an explicit queries list; pass queries=[...].")
+        sequence = None
+    elif sequence is not None and explicit_list:
+        raise QueryError("Pass either sequence or an explicit queries list (described as listed), not both.")
+    requested_mode = mode
+    streams = getattr(benchmark_class, "QUERY_STREAMS", ()) or ()
+    mode, stream, sequence_id, sequence_note = _resolve_sequence(benchmark_class, benchmark_id, mode, sequence)
+    if sequence is not None and requested_mode != mode:
+        if not streams and requested_mode in benchmark_class.MODE_REGISTRY:
+            # Without streams, power_test runs the registry order: 'query' describes it too.
+            mode = requested_mode
+        elif requested_mode != "query":
+            raise QueryError(f"sequence {sequence!r} is a {mode} sequence, not {requested_mode}.")
     if mode not in benchmark_class.MODE_REGISTRY:
         raise QueryError(f"{benchmark_id} has no {mode} mode.")
     scale = _check_scale(benchmark_id, scale)
@@ -210,8 +257,9 @@ def describe_queries(
         raise QueryError("queries must be a list of query IDs, e.g. ['q1'].")
     wanted = None if queries is None else list(queries)
     if wanted is None or wanted == ["*"]:
-        order = _order(benchmark_class, mode)
+        order = _order(benchmark_class, mode, stream)
     else:
+        sequence_id, stream, sequence_note = "as_listed", None, None
         # A run with an explicit query_list executes it as given: caller order, duplicates
         # kept, '*' expanded to the registry, no stream progress (as `_LoadAndQuery` does).
         expanded = []
@@ -295,6 +343,9 @@ def describe_queries(
         schema=schema,
         provenance=_provenance(benchmark_id, query_scale),
         queries=tuple(described),
+        sequence_id=sequence_id,
+        stream=stream,
+        sequence_note=sequence_note,
     )
 
 
@@ -370,4 +421,5 @@ def _describe_custom(benchmark_id, source, scale, engine_id, mode, catalog, sche
         schema=schema,
         provenance={"query_set": query_set.identity(), "description": query_set.description},
         queries=tuple(described),
+        sequence_id="as_listed",
     )
