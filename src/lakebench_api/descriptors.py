@@ -233,6 +233,52 @@ class GeneratorDescriptor(_Serializable):
 
 
 @dataclass(frozen=True)
+class LoaderBenchmarkSupport(_Serializable):
+    """How a loader reads one benchmark's generated files."""
+
+    benchmark_id: str
+    #: Changes applied while loading (e.g. ClickBench type fixes); empty when none.
+    transforms: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> LoaderBenchmarkSupport:
+        values = _known(cls, data)
+        values["transforms"] = tuple(values.get("transforms", ()))
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class LoaderDescriptor(_Serializable):
+    """An engine-independent loader: generated files in, tables in one format out (ADR-0004)."""
+
+    loader_id: str
+    display_name: str
+    output_format: str
+    input_formats: tuple[str, ...]
+    #: URI schemes tested for reading and writing ("file" = local paths). Other schemes that
+    #: pyarrow.fs and the writer both understand are passed through untested.
+    storage_schemes: tuple[str, ...]
+    #: JSON Schema of the loader options (layout and write mode; not dataset identity).
+    options_schema: dict[str, Any] = field(hash=False)
+    benchmarks: tuple[LoaderBenchmarkSupport, ...]
+    install_extra: str
+    installed: bool
+    #: Writer library and version pinned by this build.
+    writer: str
+    writer_version: str | None = None
+    descriptor_version: int = DESCRIPTOR_VERSION
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> LoaderDescriptor:
+        _check_version(data)
+        values = _known(cls, data)
+        values["input_formats"] = tuple(values["input_formats"])
+        values["storage_schemes"] = tuple(values["storage_schemes"])
+        values["benchmarks"] = tuple(LoaderBenchmarkSupport.from_dict(item) for item in values["benchmarks"])
+        return cls(**values)
+
+
+@dataclass(frozen=True)
 class BenchmarkDescriptor(_Serializable):
     benchmark_id: str
     display_name: str

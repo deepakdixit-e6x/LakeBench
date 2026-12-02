@@ -1,7 +1,7 @@
 """``describe`` command: prints LakeBench discovery data as JSON, without engine SDKs.
 
     python -m lakebench_api describe catalog [--images images.json] [--output FILE]
-    python -m lakebench_api describe engines | benchmarks | generators | catalog-providers | qualification | dataset-checks
+    python -m lakebench_api describe engines | benchmarks | generators | loaders | catalog-providers | qualification | dataset-checks
 
 Works in an installation with no engine extras (the base runner image): every section
 comes from the ``describe_*`` functions, which never import SDKs, connect or read
@@ -27,6 +27,7 @@ from . import (
     describe_dataset_checks,
     describe_engines,
     describe_generators,
+    describe_loaders,
 )
 from .qualification import to_document
 from .service_catalog import build_service_catalog, dumps
@@ -40,6 +41,7 @@ SECTIONS: dict[str, Callable[[], Any]] = {
     "engines": lambda: [d.to_dict() for d in describe_engines()],
     "benchmarks": lambda: [d.to_dict() for d in describe_benchmarks()],
     "generators": lambda: [d.to_dict() for d in describe_generators()],
+    "loaders": lambda: [d.to_dict() for d in describe_loaders()],
     "catalog-providers": lambda: [d.to_dict() for d in describe_catalogs()],
     "qualification": lambda: to_document(describe_compatibility()),
     "dataset-checks": describe_dataset_checks,

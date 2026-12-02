@@ -100,6 +100,41 @@ answers exist (dbOlympics: not at SF10000). The generators accept other scales
 `validate_generator_options(generator_id, options, output_format=...)` checks options against
 the published JSON Schema and rejects options that do not apply to the output format.
 
+## Loaders: generated files to tables (ADR-0004)
+
+Loaders are engine-independent: they read a generated dataset (one folder per table) and
+write each table in a format. `delta_rs` (Delta via delta-rs, extra `delta`) is the first.
+
+```python
+from lakebench.loaders import load_dataset
+
+manifest = load_dataset(
+    "tpch", "/data/tpch_sf100", "s3://bucket/tpch_sf100_delta", scale=100,
+    options={"compression": "ZSTD", "target_file_size": 256 * 1024 * 1024},
+    target_storage_options={"aws_region": "us-east-1"},
+)
+```
+
+- **Any file store.** Source and target are local paths or URIs (`s3://`, including
+  S3-compatible endpoints via `aws_endpoint_url`). Storage options use delta-rs key names
+  and configure both reading and writing; without them the default AWS credential chain
+  applies. Generators still write locally; load from there to S3.
+- **Benchmarks.** TPC-H and TPC-DS (`<table>/*.parquet`), dbOlympics (five period files
+  per table, checked against `schema.json`) and ClickBench (`hits/*.parquet`, with its type
+  fixes applied once: binary to UTF-8, `EventDate` to date, `*EventTime` to UTC timestamp).
+- **Row counts** are counted while writing and checked against the benchmark's exact
+  counts at the stated `scale` (ClickBench: 99,997,497); `check_row_counts=False` for
+  deliberate subsets.
+- **Output** is a `lakebench.dataset/1` manifest with `format: "delta"`, table locations
+  and row counts; extension `lakebench.load` records the loader, its options, the
+  transforms, `derived_from` (the generator manifest ID when `source_manifest` is given) and
+  any replaced invalid UTF-8 values.
+- **Options** (`lakebench_api.describe_loaders()`, `validate_loader_options()`): `mode`
+  (`error`/`overwrite`), `target_file_size`, `compression`, `compression_level`,
+  `max_row_group_size`, `partition_by`, `configuration`, `batch_rows`.
+- On S3 the loader sets `AWS_S3_ALLOW_UNSAFE_RENAME=true` (one writer per table) unless a
+  locking provider is configured. No catalog registration yet: tables are written by path.
+
 ## Checks and evidence levels
 
 A check never infers a scale from a path, schema or catalog name: row-count expectations use only

@@ -121,3 +121,12 @@ ClickBench uses the committed 100-row sample at `tests/integration/data/clickben
 - **Individual query failures** → `UserWarning`, test still passes.
 - **All queries fail** or **all tables fail to load** → test fails.
 - **Engine crash before any results** → `UserWarning`, test still passes (graceful degradation).
+
+### Loaders on S3 (any S3-compatible server in Docker)
+> Skipped unless `LAKEBENCH_S3_ENDPOINT` is set. Checks local → S3 and S3 → S3 Delta loads (ADR-0004).
+
+```bash
+docker run -d --name lakebench-s3 -p 19000:9090 adobe/s3mock
+LAKEBENCH_S3_ENDPOINT=http://localhost:19000 LAKEBENCH_S3_KEY=lakebench LAKEBENCH_S3_SECRET=lakebench-secret \
+  uv run --extra delta pytest tests/integration/test_loaders_s3_live.py -v
+```
