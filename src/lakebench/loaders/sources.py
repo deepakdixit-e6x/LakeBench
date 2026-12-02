@@ -165,6 +165,8 @@ def _binary_to_utf8(array: Any, column: str, stats: TransformStats) -> Any:
     """UTF-8 strings from binary; invalid sequences become U+FFFD (ADR-0004 §7) and are counted."""
     import pyarrow as pa
 
+    if array.type == pa.binary_view():
+        array = array.cast(pa.binary())
     try:
         return array.cast(pa.string())
     except pa.ArrowInvalid:
@@ -216,7 +218,7 @@ def _clickbench_transform(target: Any) -> Callable[[Any, TransformStats], Any]:
             elif field_.type == pa.date32():
                 arrays.append(array.cast(pa.int32()).cast(pa.date32()))
             elif field_.type == pa.string() and (
-                pa.types.is_binary(array.type) or pa.types.is_large_binary(array.type)
+                pa.types.is_binary(array.type) or pa.types.is_large_binary(array.type) or array.type == pa.binary_view()
             ):
                 arrays.append(_binary_to_utf8(array, field_.name, stats))
             else:

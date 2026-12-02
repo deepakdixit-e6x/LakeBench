@@ -85,9 +85,15 @@ def filesystem(uri: str, storage_options: Optional[Mapping[str, Any]] = None) ->
             if token:
                 kwargs["session_token"] = token
         region = _option(options, "region")
+        endpoint = _option(options, "endpoint")
+        if not region and not endpoint and parsed.netloc:
+            # S3FileSystem() does not look up the bucket's region (only from_uri does).
+            try:
+                region = pafs.resolve_s3_region(parsed.netloc)
+            except Exception:  # unreachable or forbidden: fall back to the SDK default
+                region = None
         if region:
             kwargs["region"] = region
-        endpoint = _option(options, "endpoint")
         if endpoint:
             endpoint_url = urlparse(endpoint if "://" in endpoint else f"https://{endpoint}")
             kwargs["endpoint_override"] = endpoint_url.netloc
@@ -95,6 +101,11 @@ def filesystem(uri: str, storage_options: Optional[Mapping[str, Any]] = None) ->
             if endpoint_url.scheme == "http" and not _truthy(_option(options, "allow_http")):
                 raise ValueError("An http:// S3 endpoint needs storage option aws_allow_http=true.")
         return pafs.S3FileSystem(**kwargs), f"{parsed.netloc}{parsed.path}".rstrip("/")
+    if options:
+        raise ValueError(
+            f"storage_options are supported for local and s3:// locations only; for {kind}:// "
+            "use ambient credentials (no storage_options)."
+        )
     filesystem_, path = pafs.FileSystem.from_uri(uri)
     return filesystem_, path
 

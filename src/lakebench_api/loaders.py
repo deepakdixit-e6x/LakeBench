@@ -42,7 +42,7 @@ DELTA_OPTIONS = ConfigSchema(
             "integer",
             minimum=0,
             maximum=22,
-            description="Codec level (ZSTD 1-22, GZIP 0-9, BROTLI 0-11).",
+            description="Codec level: ZSTD 1-22, GZIP 0-9, BROTLI 0-11; other codecs take no level.",
         ),
         ConfigField("max_row_group_size", "integer", minimum=1, description="Maximum rows per Parquet row group."),
         ConfigField(
@@ -134,8 +134,13 @@ def validate_options(loader_id: str, options: Mapping[str, Any]) -> None:
     if spec is None:
         raise KeyError(f"Unknown loader '{loader_id}'. Known: {', '.join(sorted(LOADERS))}.")
     spec.options.validate(options, engine_id=loader_id, schema_id=spec.options_schema_id, kind="loader")
+    from lakebench.loaders.delta import check_compression_level
+
     partition_by = options.get("partition_by") or {}
     issues = []
+    problem = check_compression_level(options.get("compression", "ZSTD"), options.get("compression_level"))
+    if problem:
+        issues.append(ConfigIssue("compression_level", problem.split(": ", 1)[-1]))
     for table, columns in partition_by.items():
         if not columns or not all(isinstance(column, str) and column for column in columns):
             issues.append(ConfigIssue(f"partition_by.{table}", "must be a non-empty list of column names"))

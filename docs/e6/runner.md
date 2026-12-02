@@ -111,7 +111,8 @@ One deterministic JSON document per build (sorted keys, no timestamps):
 |---|---|
 | `schema`, `lakebench_version`, `descriptor_version` | Format and build identity |
 | `generated_by` | Python version and the engines whose SDKs were installed where it was generated |
-| `engines`, `benchmarks`, `catalog_providers` | Descriptor lists, sorted by ID |
+| `engines`, `benchmarks`, `catalog_providers` | Descriptor lists, sorted by ID (benchmarks include their generators) |
+| `loaders` | Loader descriptors (generated files to tables), sorted by ID |
 | `qualification` | The qualification matrix document |
 | `dataset_checks` | Dataset manifest schema, identity fields, formats, scale modes, checks |
 | `images` | Only with `--images`: `base` and, per engine, `{"extra", "image"}` |

@@ -2,7 +2,7 @@
 
     docker run -d --name lakebench-s3 -p 19000:9090 adobe/s3mock   # any S3-compatible server works
     LAKEBENCH_S3_ENDPOINT=http://localhost:19000 LAKEBENCH_S3_KEY=lakebench \\
-      LAKEBENCH_S3_SECRET=lakebench-secret uv run --extra duckdb pytest tests/integration/test_loaders_s3_live.py -v
+      LAKEBENCH_S3_SECRET=lakebench-secret uv run --extra delta pytest tests/integration/test_loaders_s3_live.py -v
 """
 
 import os

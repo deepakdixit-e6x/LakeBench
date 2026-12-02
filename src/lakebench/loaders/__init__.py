@@ -74,6 +74,11 @@ def load_dataset(
             raise ValueError("source_manifest must describe Parquet files.")
         scale = source_manifest.generation_scale if scale is None else scale
     writer = LOADERS[loader](**dict(options or {}))
+    from lakebench.dataset._resources import table_names
+
+    unknown_partitioned = sorted(set(writer.partition_by) - set(table_names(benchmark_id)))
+    if unknown_partitioned:
+        raise ValueError(f"partition_by names unknown {benchmark_id} table(s): {', '.join(unknown_partitioned)}.")
     from . import storage
 
     sources = benchmark_table_sources(

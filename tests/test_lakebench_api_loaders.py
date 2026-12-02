@@ -67,6 +67,9 @@ def test_validate_loader_options():
         ({"partition_by": {"orders": "o_orderdate"}}, "partition_by"),
         ({"configuration": {"delta.appendOnly": True}}, "configuration"),
         ({"bogus": 1}, "bogus"),
+        ({"compression": "GZIP", "compression_level": 15}, "compression_level"),
+        ({"compression": "SNAPPY", "compression_level": 1}, "compression_level"),
+        ({"compression_level": 0}, "compression_level"),
     ):
         with pytest.raises(lb.ConfigError, match=field) as raised:
             lb.validate_loader_options("delta_rs", bad)

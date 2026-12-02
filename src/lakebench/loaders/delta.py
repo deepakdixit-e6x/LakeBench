@@ -11,6 +11,22 @@ LOADER_ID = "delta_rs"
 OUTPUT_FORMAT = "delta"
 MODES = ("error", "overwrite")
 COMPRESSIONS = ("UNCOMPRESSED", "SNAPPY", "GZIP", "BROTLI", "LZ4", "ZSTD", "LZ4_RAW")
+#: Valid ``compression_level`` per codec; codecs without levels accept none.
+COMPRESSION_LEVELS = {"ZSTD": (1, 22), "GZIP": (0, 9), "BROTLI": (0, 11)}
+
+
+def check_compression_level(compression: str, level: Any) -> Optional[str]:
+    """A problem description, or None when ``level`` suits ``compression``."""
+    if level is None:
+        return None
+    if isinstance(level, bool) or not isinstance(level, int):
+        return "compression_level must be an integer"
+    bounds = COMPRESSION_LEVELS.get(compression)
+    if bounds is None:
+        return f"compression {compression} takes no compression_level"
+    if not bounds[0] <= level <= bounds[1]:
+        return f"compression_level for {compression} must be between {bounds[0]} and {bounds[1]}"
+    return None
 
 
 class LoadError(RuntimeError):
@@ -43,6 +59,9 @@ class DeltaLoader:
         if compression not in COMPRESSIONS:
             raise ValueError(f"compression must be one of: {', '.join(COMPRESSIONS)}.")
         self.compression = compression
+        problem = check_compression_level(compression, options.get("compression_level"))
+        if problem:
+            raise ValueError(problem + ".")
         self.batch_rows = int(options.get("batch_rows", 65536))
         if self.batch_rows < 1:
             raise ValueError("batch_rows must be positive.")
@@ -81,14 +100,23 @@ class DeltaLoader:
 
         stats = TransformStats()
         counted = {"rows": 0}
+        failure: Dict[str, str] = {}
+        expected = source.expected_rows if check_row_counts else None
 
         def counting():
             for batch in source.batches(self.batch_rows, stats):
                 counted["rows"] += batch.num_rows
                 yield batch
+            if expected is not None and counted["rows"] != expected:
+                # Raised inside the stream, so delta-rs aborts before committing anything.
+                failure["message"] = (
+                    f"Table {source.name}: read {counted['rows']} rows, expected {expected} for the stated "
+                    "scale. Nothing was committed; the dataset is incomplete or the scale is wrong."
+                )
+                raise LoadError(failure["message"])
 
         reader = pa.RecordBatchReader.from_batches(source.target_schema, counting())
-        partition_by = list(self.partition_by.get(source.name) or []) or None
+        partition_by = list(self.partition_by.get(source.name) or [])
         if partition_by:
             missing = sorted(set(partition_by) - set(source.target_schema.names))
             if missing:
@@ -98,21 +126,20 @@ class DeltaLoader:
                 table_uri if not storage.is_local(table_uri) else storage.local_path(table_uri),
                 reader,
                 mode=self.mode,
-                partition_by=partition_by,
+                # Overwrite replaces the table, including a different schema or partitioning.
+                schema_mode="overwrite" if self.mode == "overwrite" else None,
+                # Explicit (possibly empty) list: on overwrite the requested layout replaces the old one.
+                partition_by=partition_by if (partition_by or self.mode == "overwrite") else None,
                 target_file_size=self.options.get("target_file_size"),
                 writer_properties=self._writer_properties(),
                 configuration=self.options.get("configuration"),
                 storage_options=storage.delta_storage_options(table_uri, storage_options),
             )
         except Exception as error:
+            if "message" in failure:
+                raise LoadError(failure["message"]) from error
             raise LoadError(f"Table {source.name}: Delta write to {table_uri} failed: {error}") from error
-        rows = counted["rows"]
-        if check_row_counts and source.expected_rows is not None and rows != source.expected_rows:
-            raise LoadError(
-                f"Table {source.name}: wrote {rows} rows, expected {source.expected_rows} for the stated scale. "
-                "The Delta table was written; the dataset is incomplete or the scale is wrong."
-            )
-        return {"rows": rows, "transform_stats": stats}
+        return {"rows": counted["rows"], "transform_stats": stats}
 
 
 OPTION_NAMES = (

@@ -79,20 +79,43 @@ def test_existing_table_is_refused_unless_overwrite(tmp_path):
     assert _read_delta(tmp_path / "delta" / "region").num_rows == 5
 
 
-def test_row_count_mismatch_fails_unless_unchecked(tmp_path):
+def test_row_count_mismatch_fails_before_commit(tmp_path):
     from lakebench.loaders import LoadError, load_dataset
 
     _write(
         tmp_path / "raw" / "region" / "r.parquet",
         pa.table({"r_regionkey": pa.array([1, 2], pa.int32())}),
     )
-    with pytest.raises(LoadError, match="wrote 2 rows, expected 5"):
+    with pytest.raises(LoadError, match="read 2 rows, expected 5.*Nothing was committed"):
         load_dataset("tpch", str(tmp_path / "raw"), str(tmp_path / "d1"), tables=["region"])
+    # Nothing was committed, so a retry with the default mode is not refused.
+    assert not (tmp_path / "d1" / "region" / "_delta_log").exists()
     manifest = load_dataset(
-        "tpch", str(tmp_path / "raw"), str(tmp_path / "d2"), tables=["region"], check_row_counts=False
+        "tpch", str(tmp_path / "raw"), str(tmp_path / "d1"), tables=["region"], check_row_counts=False
     )
     assert manifest.tables[0].row_count == 2
     assert manifest.extensions["lakebench.load"]["row_counts_checked"] is False
+
+
+def test_overwrite_replaces_schema_and_partitioning(tmp_path):
+    from lakebench.loaders import load_dataset
+
+    _tpch_region_nation(tmp_path / "raw")
+    args = ("tpch", str(tmp_path / "raw"), str(tmp_path / "delta"))
+    load_dataset(*args, tables=["nation"])
+    load_dataset(*args, tables=["nation"], options={"mode": "overwrite", "partition_by": {"nation": ["n_regionkey"]}})
+    table = deltalake.DeltaTable(str(tmp_path / "delta" / "nation"))
+    assert table.metadata().partition_columns == ["n_regionkey"] and table.to_pyarrow_table().num_rows == 25
+    # A changed schema (as after a transform fix) also replaces the table.
+    (tmp_path / "raw" / "nation" / "nation.parquet").unlink()
+    _write(
+        tmp_path / "raw" / "nation" / "nation.parquet",
+        pa.table({"n_nationkey": pa.array(range(25), pa.int64()), "n_name": pa.array(["x"] * 25)}),
+    )
+    load_dataset(*args, tables=["nation"], options={"mode": "overwrite"})
+    replaced = deltalake.DeltaTable(str(tmp_path / "delta" / "nation"))
+    assert replaced.metadata().partition_columns == []
+    assert replaced.to_pyarrow_table().column_names == ["n_nationkey", "n_name"]
 
 
 def test_sources_reject_missing_mixed_and_unknown_input(tmp_path):
@@ -159,6 +182,23 @@ def test_clickbench_types_are_fixed_once(tmp_path):
     load = manifest.extensions["lakebench.load"]
     assert load["replaced_invalid_utf8"] == {"hits": {"Title": 1}}
     assert any("EventDate" in step for step in load["transforms"]["hits"])
+
+
+def test_clickbench_binary_view_columns_get_utf8_replacement(tmp_path):
+    from lakebench.loaders import load_dataset
+
+    table = pa.table(
+        {
+            "WatchID": pa.array([1, 2], pa.int64()),
+            "Title": pa.array([b"ok", b"bad\xff"], pa.binary_view()),
+            "EventDate": pa.array([1, 2], pa.uint16()),
+        }
+    )
+    _write(tmp_path / "raw" / "hits" / "h.parquet", table)
+    manifest = load_dataset("clickbench", str(tmp_path / "raw"), str(tmp_path / "delta"), check_row_counts=False)
+    titles = sorted(_read_delta(tmp_path / "delta" / "hits").column("Title").to_pylist())
+    assert titles == ["bad\ufffd", "ok"]
+    assert manifest.extensions["lakebench.load"]["replaced_invalid_utf8"] == {"hits": {"Title": 1}}
 
 
 def test_clickbench_expected_rows_apply_without_a_scale(tmp_path):
@@ -238,6 +278,18 @@ def test_loader_options(tmp_path):
         DeltaLoader(mode="append")
     with pytest.raises(ValueError, match="compression"):
         DeltaLoader(compression="zstd(1)")
+    with pytest.raises(ValueError, match="between 0 and 9"):
+        DeltaLoader(compression="GZIP", compression_level=15)
+    with pytest.raises(ValueError, match="between 1 and 22"):
+        DeltaLoader(compression="ZSTD", compression_level=0)
+    with pytest.raises(ValueError, match="takes no compression_level"):
+        DeltaLoader(compression="SNAPPY", compression_level=5)
+    DeltaLoader(compression="BROTLI", compression_level=11)
+    _tpch_region_nation(tmp_path / "raw0")
+    with pytest.raises(ValueError, match="unknown tpch table.*line_item"):
+        load_dataset(
+            "tpch", str(tmp_path / "raw0"), str(tmp_path / "x"), options={"partition_by": {"line_item": ["a"]}}
+        )
     _tpch_region_nation(tmp_path / "raw")
     options = {
         "compression": "SNAPPY",
@@ -268,3 +320,24 @@ def test_storage_helpers(tmp_path):
         "s3://b/t", {"aws_s3_locking_provider": "dynamodb"}
     )
     assert storage.delta_storage_options(str(tmp_path)) == {}
+    with pytest.raises(ValueError, match="local and s3:// locations only"):
+        storage.filesystem("gs://bucket/p", {"google_service_account": "x"})
+
+
+def test_s3_bucket_region_is_resolved_when_not_given(monkeypatch):
+    import pyarrow.fs as pafs
+
+    from lakebench.loaders import storage
+
+    asked = []
+    monkeypatch.setattr(pafs, "resolve_s3_region", lambda bucket: asked.append(bucket) or "eu-west-1")
+    fs, _ = storage.filesystem("s3://eu-bucket/raw", {"aws_access_key_id": "k", "aws_secret_access_key": "s"})
+    assert fs.region == "eu-west-1" and asked == ["eu-bucket"]
+    fs, _ = storage.filesystem("s3://eu-bucket/raw", {"aws_region": "us-west-2"})
+    assert fs.region == "us-west-2" and asked == ["eu-bucket"]
+
+    def unreachable(bucket):
+        raise OSError("no network")
+
+    monkeypatch.setattr(pafs, "resolve_s3_region", unreachable)
+    storage.filesystem("s3://other/raw")  # falls back to the SDK default region
