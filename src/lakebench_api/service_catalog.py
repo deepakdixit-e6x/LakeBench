@@ -40,36 +40,65 @@ class ServiceCatalogError(ValueError):
     """The images mapping is malformed or does not cover every registered engine."""
 
 
-def _engine_images(engines: list[dict[str, Any]], images: Mapping[str, Any]) -> dict[str, Any]:
-    """Maps each engine to the image built with its install extra; every engine must have one."""
+def _image_entries(images: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """Normalizes each images value to ``{"image": ref}`` plus ``"tag"`` when one is given.
+
+    A value is either the image reference (preferably pinned by digest) or an object
+    ``{"image": ref, "tag": name:tag}`` that also names the readable tag the image was pushed as.
+    """
     if not isinstance(images, Mapping):
         raise ServiceCatalogError("images must be a JSON object mapping an extra (or 'base') to an image reference.")
-    for key, ref in images.items():
-        if not isinstance(key, str) or not isinstance(ref, str) or not ref.strip():
-            raise ServiceCatalogError(f"images[{key!r}] must be a non-empty image reference string.")
+    entries = {}
+    for key, value in images.items():
+        if not isinstance(key, str):
+            raise ServiceCatalogError(f"images key {key!r} must be a string.")
+        if not isinstance(value, Mapping):
+            if not isinstance(value, str) or not value.strip():
+                raise ServiceCatalogError(f"images[{key!r}] must be a non-empty image reference string.")
+            entries[key] = {"image": value}
+            continue
+        entry = dict(value)
+        unknown = set(entry) - {"image", "tag"}
+        if unknown:
+            raise ServiceCatalogError(f"images[{key!r}] has unknown field(s): {', '.join(sorted(map(str, unknown)))}.")
+        if not isinstance(entry.get("image"), str) or not entry["image"].strip():
+            raise ServiceCatalogError(f"images[{key!r}].image must be a non-empty image reference string.")
+        if "tag" in entry and (not isinstance(entry["tag"], str) or not entry["tag"].strip()):
+            raise ServiceCatalogError(f"images[{key!r}].tag must be a non-empty name:tag string.")
+        entries[key] = entry
+    return entries
+
+
+def _engine_images(engines: list[dict[str, Any]], entries: Mapping[str, dict[str, str]]) -> dict[str, Any]:
+    """Maps each engine to the image built with its install extra; every engine must have one."""
     by_engine = {}
     missing = []
     for engine in engines:
         extra = engine["dependencies"]["install_extra"]
-        ref = images.get(extra) if extra else images.get(BASE_IMAGE_KEY)
-        if ref is None:
+        entry = entries.get(extra) if extra else entries.get(BASE_IMAGE_KEY)
+        if entry is None:
             missing.append(f"{engine['engine_id']} (extra {extra!r})")
             continue
-        by_engine[engine["engine_id"]] = {"extra": extra, "image": ref}
+        by_engine[engine["engine_id"]] = {"extra": extra, **entry}
     if missing:
         raise ServiceCatalogError("No image for engine(s): " + ", ".join(missing) + ".")
     result: dict[str, Any] = {"engines": by_engine}
     for key in (BASE_IMAGE_KEY, DATASET_IMAGE_KEY):
-        if key in images:
-            result[key] = images[key]
+        if key in entries:
+            result[key] = entries[key]["image"]
+    tags = {key: entry["tag"] for key, entry in entries.items() if "tag" in entry}
+    if tags:
+        # Readable name:tag per image key (base, dataset, each extra); `image` stays the pin.
+        result["tags"] = tags
     return result
 
 
-def _dataset_images(document: dict[str, Any], images: Mapping[str, Any]) -> None:
+def _dataset_images(document: dict[str, Any], images: Mapping[str, dict[str, str]]) -> None:
     """Generators and loaders run in the dataset image (one image generates and loads)."""
-    ref = images.get(DATASET_IMAGE_KEY)
-    if ref is None:
+    entry = images.get(DATASET_IMAGE_KEY)
+    if entry is None:
         return
+    ref = entry["image"]
     # Generators needing an executable the caller supplies (dbOlympics) are not runnable there.
     generators = sorted(
         g["generator_id"]
@@ -85,8 +114,10 @@ def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, 
     """Builds the ``lakebench.service_catalog/1`` document.
 
     ``images`` maps an engine extra (e.g. ``"e6data"``, ``"trino"``) and optionally
-    ``"base"`` to an image reference, preferably pinned by digest. When given, every
-    registered engine must have an image for its extra, or `ServiceCatalogError` is raised.
+    ``"base"`` / ``"dataset"`` to an image reference, preferably pinned by digest, or to
+    ``{"image": ref, "tag": name:tag}`` to also record the readable tag (reported under
+    ``images.tags`` and ``images.engines.<id>.tag``). When given, every registered engine must
+    have an image for its extra, or `ServiceCatalogError` is raised.
     """
     # Imported here because the package __init__ re-exports this module.
     from . import (
@@ -115,8 +146,9 @@ def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, 
         "dataset_checks": describe_dataset_checks(),
     }
     if images is not None:
-        document["images"] = _engine_images(engines, images)
-        _dataset_images(document, images)
+        entries = _image_entries(images)
+        document["images"] = _engine_images(engines, entries)
+        _dataset_images(document, entries)
     return document
 
 
