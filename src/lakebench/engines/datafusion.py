@@ -29,6 +29,7 @@ _REPORTED_SETTINGS = (
 
 TABLE_FORMATS = ("delta", "parquet")
 DELTA_PROVIDERS = ("delta_table_provider", "arrow_dataset")
+MEMORY_POOLS = ("auto", "fair", "greedy")
 #: `effective_settings()` reads `information_schema.df_settings`, so this must stay on.
 _INFORMATION_SCHEMA = "datafusion.catalog.information_schema"
 #: Runtime keys replace the memory pool or disk manager on SET; restoring them cannot
@@ -239,7 +240,9 @@ class DataFusion(BaseEngine):
     batch_size : int, optional
         ``datafusion.execution.batch_size``.
     memory_limit : int or str, optional
-        Fair spill memory pool size in bytes or as a size string such as ``"8G"``.
+        Memory pool size in bytes or as a size string such as ``"8G"``.
+    memory_pool : {"auto", "fair", "greedy"}, optional
+        Pool kind for ``memory_limit`` (see `__init__`).
     config_options : mapping, optional
         Additional ``datafusion.*`` configuration keys.
     cost_per_vcore_hour : float, optional
@@ -281,6 +284,7 @@ class DataFusion(BaseEngine):
         target_partitions: Optional[int] = None,
         batch_size: Optional[int] = None,
         memory_limit: Optional[Union[int, str]] = None,
+        memory_pool: str = "auto",
         config_options: Optional[Mapping[str, str]] = None,
         cost_per_vcore_hour: Optional[float] = None,
         cost_per_hour: Optional[float] = None,
@@ -304,8 +308,16 @@ class DataFusion(BaseEngine):
         batch_size : int, optional
             ``datafusion.execution.batch_size``.
         memory_limit : int or str, optional
-            Memory pool size in bytes, or a size string such as ``"8G"``. Uses DataFusion's
-            fair spill pool. Unbounded when omitted.
+            Memory pool size in bytes, or a size string such as ``"8G"``. Unbounded when omitted.
+        memory_pool : {"auto", "fair", "greedy"}, default "auto"
+            Pool kind used with ``memory_limit``. ``"fair"`` is DataFusion's fair spill pool
+            (spillable operators get equal shares); ``"greedy"`` serves reservations first come,
+            first served. ``"auto"`` picks ``"greedy"`` when Delta tables are read through the
+            Arrow dataset bridge (``arrow_dataset``, always on s3://) and ``"fair"`` otherwise:
+            with DataFusion 54, queries over Arrow dataset tables can hang (no error, no progress)
+            when the fair pool makes operators spill (seen on TPC-H q18 at SF1 with 3 GB).
+            The pool used is reported as ``memory_pool``: ``"fair_spill"``, ``"greedy"`` or
+            ``"unbounded"``.
         config_options : mapping, optional
             Additional ``datafusion.*`` configuration keys applied with ``SET``.
         cost_per_vcore_hour : float, optional
@@ -317,6 +329,10 @@ class DataFusion(BaseEngine):
         """
         if table_format not in TABLE_FORMATS:
             raise ValueError(f"table_format must be one of {TABLE_FORMATS}, got {table_format!r}.")
+        if memory_pool not in MEMORY_POOLS:
+            raise ValueError(f"memory_pool must be one of {MEMORY_POOLS}, got {memory_pool!r}.")
+        if memory_pool != "auto" and memory_limit is None:
+            raise ValueError("memory_pool needs memory_limit; without a limit the pool is unbounded.")
         if delta_provider not in DELTA_PROVIDERS:
             raise ValueError(f"delta_provider must be one of {DELTA_PROVIDERS}, got {delta_provider!r}.")
         for name, value in (("target_partitions", target_partitions), ("batch_size", batch_size)):
@@ -371,8 +387,14 @@ class DataFusion(BaseEngine):
             )
             if limit <= 0:
                 raise ValueError(f"memory_limit must be positive, got {memory_limit!r}.")
-            runtime = runtime.with_fair_spill_pool(limit)
-            self.memory_pool = "fair_spill"
+            if memory_pool == "auto":
+                memory_pool = "greedy" if self.table_provider == "arrow_dataset" else "fair"
+            if memory_pool == "greedy":
+                runtime = runtime.with_greedy_memory_pool(limit)
+                self.memory_pool = "greedy"
+            else:
+                runtime = runtime.with_fair_spill_pool(limit)
+                self.memory_pool = "fair_spill"
 
         self.ctx = SessionContext(config, runtime)
         self._session_lock = threading.Lock()

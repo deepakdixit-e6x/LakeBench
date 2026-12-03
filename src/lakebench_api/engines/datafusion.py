@@ -5,9 +5,16 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from ..catalogs import CatalogEvidence, EngineCatalogSupport, catalog_operations
-from ..config_schema import ConfigField, ConfigSchema
+from ..config_schema import ConfigField, ConfigIssue, ConfigSchema
 from ..descriptors import EngineCapabilities
 from ..registry import EngineSpec
+
+
+def _memory_pool_needs_limit(config: Mapping[str, Any]) -> list:
+    if config.get("memory_pool", "auto") != "auto" and config.get("memory_limit") is None:
+        return [ConfigIssue("memory_pool", "needs memory_limit; without a limit the pool is unbounded")]
+    return []
+
 
 CONFIG = ConfigSchema(
     schema_version=1,
@@ -39,7 +46,18 @@ CONFIG = ConfigSchema(
             "memory_limit",
             "string",
             pattern=r"^[0-9]+(\.[0-9]+)?[KMG]$",
-            description="Fair spill memory pool size, e.g. '8G'. Unbounded when omitted.",
+            description="Memory pool size, e.g. '8G'. Unbounded when omitted.",
+        ),
+        ConfigField(
+            "memory_pool",
+            "string",
+            default="auto",
+            enum=("auto", "fair", "greedy"),
+            description=(
+                "Pool kind used with memory_limit. auto: greedy when Delta is read through arrow_dataset "
+                "(always on s3://; the fair pool's spilling can hang there), fair otherwise. Reported as "
+                "memory_pool: fair_spill, greedy or unbounded."
+            ),
         ),
         ConfigField(
             "config_options",
@@ -57,6 +75,7 @@ CONFIG = ConfigSchema(
         ),
     ),
     mutually_exclusive=(("cost_per_vcore_hour", "cost_per_hour"),),
+    cross_field_checks=(_memory_pool_needs_limit,),
 )
 
 
@@ -68,6 +87,7 @@ def build(engine_class: type, config: Mapping[str, Any]):
         target_partitions=config.get("target_partitions"),
         batch_size=config.get("batch_size"),
         memory_limit=config.get("memory_limit"),
+        memory_pool=config.get("memory_pool", "auto"),
         config_options=config.get("config_options"),
         cost_per_vcore_hour=config.get("cost_per_vcore_hour"),
         cost_per_hour=config.get("cost_per_hour"),

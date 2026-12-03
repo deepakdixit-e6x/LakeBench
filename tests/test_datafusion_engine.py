@@ -511,3 +511,59 @@ def test_tpch_query_mode_through_the_runner_registers_tables_first(pa, tmp_path)
     assert [r["test_item"] for r in benchmark.results] == ["q1", "q6", "q12"]
     assert all(r["success"] for r in benchmark.results)
     assert engine._open_session is None  # the benchmark closed its session
+
+
+# -- memory pool kinds -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "kwargs, expected",
+    [
+        ({"memory_limit": "1G"}, "fair_spill"),  # auto, FFI provider
+        ({"memory_limit": "1G", "delta_provider": "arrow_dataset"}, "greedy"),  # auto, arrow dataset
+        ({"memory_limit": "1G", "delta_provider": "arrow_dataset", "memory_pool": "fair"}, "fair_spill"),
+        ({"memory_limit": "1G", "memory_pool": "greedy"}, "greedy"),
+        ({}, "unbounded"),  # no limit: no pool
+    ],
+)
+def test_memory_pool_kind(tmp_path, kwargs, expected):
+    pytest.importorskip("datafusion")
+    pytest.importorskip("deltalake")
+    engine = DataFusion(schema_or_working_directory_uri=str(tmp_path), **kwargs)
+    assert engine.memory_pool == expected
+    assert engine.extended_engine_metadata["memory_pool"] == expected
+    assert engine.provider_settings()["lakebench.memory_pool"] == expected
+
+
+def test_memory_pool_auto_is_greedy_on_s3():
+    pytest.importorskip("datafusion")
+    pytest.importorskip("deltalake")
+    engine = DataFusion(schema_or_working_directory_uri="s3://bucket/tpch", memory_limit="1G",
+                        storage_options={"aws_region": "us-east-1"})  # fmt: skip
+    assert engine.table_provider == "arrow_dataset" and engine.memory_pool == "greedy"
+
+
+def test_memory_pool_is_validated(tmp_path):
+    pytest.importorskip("datafusion")
+    pytest.importorskip("deltalake")
+    with pytest.raises(ValueError, match="memory_pool must be one of"):
+        DataFusion(schema_or_working_directory_uri=str(tmp_path), memory_limit="1G", memory_pool="spill")
+    with pytest.raises(ValueError, match="needs memory_limit"):
+        DataFusion(schema_or_working_directory_uri=str(tmp_path), memory_pool="greedy")
+
+
+def test_lakebench_api_passes_memory_pool(tmp_path):
+    pytest.importorskip("datafusion")
+    pytest.importorskip("deltalake")
+    api = pytest.importorskip("lakebench_api", reason="lakebench_api requires Python 3.10+")
+    engine = api.create_engine(
+        "datafusion",
+        {"schema_or_working_directory_uri": str(tmp_path), "memory_limit": "1G", "memory_pool": "greedy"},
+    )
+    assert engine.memory_pool == "greedy"
+    field = {f.name: f for f in api.registry.get_engine_spec("datafusion").config.fields}["memory_pool"]
+    from lakebench.engines.datafusion import MEMORY_POOLS
+
+    assert field.default == "auto" and tuple(field.enum) == MEMORY_POOLS
+    with pytest.raises(Exception, match="needs memory_limit"):
+        api.create_engine("datafusion", {"schema_or_working_directory_uri": str(tmp_path), "memory_pool": "fair"})
