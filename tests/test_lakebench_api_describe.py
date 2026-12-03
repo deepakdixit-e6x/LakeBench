@@ -252,12 +252,27 @@ def test_bundled_images_absent_or_unreadable(tmp_path, monkeypatch):
     import lakebench_api as lb
 
     monkeypatch.setenv("LAKEBENCH_IMAGES_FILE", str(tmp_path / "missing.json"))
-    assert lb.bundled_images() is None
-    assert "images" not in lb.build_service_catalog()
+    with pytest.warns(UserWarning, match="is not a file"):
+        assert lb.bundled_images() is None
+        assert "images" not in lb.build_service_catalog()
 
     bad = tmp_path / "bad.json"
     bad.write_text("{not json")
     monkeypatch.setenv("LAKEBENCH_IMAGES_FILE", str(bad))
-    with pytest.raises(lb.ServiceCatalogError, match="Unreadable images file"):
-        lb.build_service_catalog()
-    assert _cli("describe", "catalog").returncode == 4
+    with pytest.warns(UserWarning, match="unreadable images file"):
+        assert "images" not in lb.build_service_catalog()
+    proc = _cli("describe", "catalog")
+    assert proc.returncode == 0 and "images" not in json.loads(proc.stdout)
+
+
+def test_bundled_images_need_not_cover_every_engine(tmp_path, monkeypatch):
+    import lakebench_api as lb
+
+    partial = {"e6data": "registry.example/lakebench-runner@sha256:e6data"}
+    path = tmp_path / "images.json"
+    path.write_text(json.dumps(partial))
+    monkeypatch.setenv("LAKEBENCH_IMAGES_FILE", str(path))
+    # Baked mapping: uncovered engines are left out. Explicit mapping: still strict.
+    assert set(lb.build_service_catalog()["images"]["engines"]) == {"e6data"}
+    with pytest.raises(lb.ServiceCatalogError, match="No image for engine"):
+        lb.build_service_catalog(partial)

@@ -123,7 +123,9 @@ jobs:
           # "base" has no engine extra: LakeBench plus the API layer, enough for `describe`.
           # "dataset" generates and loads data (bundled tpcgen-cli + the loader extras), no engine.
           # base is built last so it can carry the other images' digests (IMAGES_JSON): `describe
-          # catalog` in it then reports images.* without an --images file.
+          # catalog` in it then reports images.* without an --images file. Digests exist only once
+          # pushed, so if the base check below fails the other images are already pushed with no
+          # release; re-run the workflow for the tag (workflow_dispatch) after fixing it.
           for extra in dataset $ENGINE_EXTRAS base; do
             ref="$IMAGE:${tag#v}-$extra"
             build_extras="$extra"
