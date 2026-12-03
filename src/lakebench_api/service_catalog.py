@@ -52,13 +52,19 @@ def _image_entries(images: Mapping[str, Any]) -> dict[str, dict[str, str]]:
     for key, value in images.items():
         if not isinstance(key, str):
             raise ServiceCatalogError(f"images key {key!r} must be a string.")
-        entry = dict(value) if isinstance(value, Mapping) else {"image": value}
+        if not isinstance(value, Mapping):
+            if not isinstance(value, str) or not value.strip():
+                raise ServiceCatalogError(f"images[{key!r}] must be a non-empty image reference string.")
+            entries[key] = {"image": value}
+            continue
+        entry = dict(value)
         unknown = set(entry) - {"image", "tag"}
         if unknown:
             raise ServiceCatalogError(f"images[{key!r}] has unknown field(s): {', '.join(sorted(map(str, unknown)))}.")
-        for field in ("image", "tag") if "tag" in entry else ("image",):
-            if not isinstance(entry.get(field), str) or not entry[field].strip():
-                raise ServiceCatalogError(f"images[{key!r}].{field} must be a non-empty image reference string.")
+        if not isinstance(entry.get("image"), str) or not entry["image"].strip():
+            raise ServiceCatalogError(f"images[{key!r}].image must be a non-empty image reference string.")
+        if "tag" in entry and (not isinstance(entry["tag"], str) or not entry["tag"].strip()):
+            raise ServiceCatalogError(f"images[{key!r}].tag must be a non-empty name:tag string.")
         entries[key] = entry
     return entries
 

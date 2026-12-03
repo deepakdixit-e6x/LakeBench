@@ -197,7 +197,7 @@ release generates the catalog in the base image, so it is `false` for every engi
 `images.engines.<engine_id>.image` says which image runs the engine (Starburst Galaxy runs in the
 `trino` image).
 
-`--images` takes a JSON object mapping each engine extra, and optionally `base`, to an image
+`--images` takes a JSON object mapping each engine extra, and optionally `base` and `dataset`, to an image
 reference, e.g. `{"base": "ghcr.io/...@sha256:...", "trino": "ghcr.io/...@sha256:..."}`. Every
 registered engine must be covered, so a release never publishes a catalog with an engine that has
 no image. In Python the same document comes from `lakebench_api.build_service_catalog(images)`.

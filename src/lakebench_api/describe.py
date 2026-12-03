@@ -120,7 +120,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument(
         "--images",
-        help="catalog only: JSON file mapping each engine extra (and optionally 'base') to its runner image.",
+        help=(
+            "catalog only: JSON file mapping each engine extra (and optionally 'base', 'dataset') to its "
+            'runner image reference, or to {"image": <reference>, "tag": <name:tag>}.'
+        ),
     )
     parser.add_argument("--output", help="Write to this file instead of stdout.")
     queries = parser.add_argument_group("queries", "Options for 'describe queries'.")
