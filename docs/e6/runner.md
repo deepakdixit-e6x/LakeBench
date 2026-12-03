@@ -190,7 +190,7 @@ One deterministic JSON document per build (sorted keys, no timestamps):
 | `loaders` | Loader descriptors (generated files to tables), sorted by ID |
 | `qualification` | The qualification matrix document |
 | `dataset_checks` | Dataset manifest schema, identity fields, formats, scale modes, checks |
-| `images` | Only with `--images`: `base`, `dataset`, per engine `{"extra", "image"}`, and `generators` / `loaders` (each mapped to the dataset image) |
+| `images` | Only with `--images`: `base`, `dataset`, per engine `{"extra", "image", "tag"}`, `tags` (readable `name:tag` per image key), and `generators` / `loaders` (each mapped to the dataset image) |
 
 `engines[].dependencies.installed` describes the environment that produced the document. Each
 release generates the catalog in the base image, so it is `false` for every engine there;
@@ -201,3 +201,10 @@ release generates the catalog in the base image, so it is `false` for every engi
 reference, e.g. `{"base": "ghcr.io/...@sha256:...", "trino": "ghcr.io/...@sha256:..."}`. Every
 registered engine must be covered, so a release never publishes a catalog with an engine that has
 no image. In Python the same document comes from `lakebench_api.build_service_catalog(images)`.
+
+A value may also be `{"image": "<digest reference>", "tag": "<name:tag>"}`, which records the
+readable tag the image was pushed as. The release does this, so its catalog lists, for example,
+`images.engines.duckdb = {"extra": "duckdb", "image": "ghcr.io/<owner>/lakebench-runner@sha256:...",
+"tag": "ghcr.io/<owner>/lakebench-runner:2.2.0-e6.11-duckdb"}` and `images.tags` maps `base`,
+`dataset` and every extra to its tag. Pull and pin `image` (the digest); `tag` names the same
+image for people and can be moved by a rebuild of the release.

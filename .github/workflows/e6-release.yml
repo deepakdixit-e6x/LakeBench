@@ -143,8 +143,8 @@ jobs:
             fi
             docker push -q "$ref"
             digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")
-            echo "| \`$extra\` | \`$digest\` |" >> digests.md
-            jq --arg k "$extra" --arg v "$digest" '. + {($k): $v}' images.json > images.tmp && mv images.tmp images.json
+            echo "| \`$extra\` | \`$ref\` | \`$digest\` |" >> digests.md
+            jq --arg k "$extra" --arg v "$digest" --arg t "$ref" '. + {($k): {image: $v, tag: $t}}' images.json > images.tmp && mv images.tmp images.json
           done
           {
             echo "digests<<EOF"
@@ -155,13 +155,13 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          base="$(jq -r .base images.json)"
+          base="$(jq -r .base.image images.json)"
           mkdir -p catalog
           # Fails if any registered engine has no image for its extra.
           docker run --rm -v "$PWD/images.json:/in/images.json:ro" "$base" \
             describe catalog --images /in/images.json > catalog/lakebench-service-catalog.json
           jq -e --arg v "$VERSION" \
-            '.schema == "lakebench.service_catalog/1" and .lakebench_version == $v and (.images.engines | length) > 0 and (.images.loaders | length) > 0' \
+            '.schema == "lakebench.service_catalog/1" and .lakebench_version == $v and (.images.engines | length) > 0 and all(.images.engines[]; .tag != null) and .images.tags.base != null and .images.tags.dataset != null and (.images.loaders | length) > 0' \
             catalog/lakebench-service-catalog.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -196,8 +196,8 @@ jobs:
             echo "Engine-to-image mapping, config schemas and the qualification matrix: \`lakebench-service-catalog.json\`."
             echo "The \`base\` image has no engine SDK and answers \`describe\` calls. The \`dataset\` image generates and loads data (\`datagen\`/\`load\` jobs)."
             echo
-            echo "| Image (engine extra) | Image digest |"
-            echo "|---|---|"
+            echo "| Image (engine extra) | Image tag | Image digest |"
+            echo "|---|---|---|"
             printf '%s\n' "$DIGESTS"
             echo
             echo "## Artifacts"

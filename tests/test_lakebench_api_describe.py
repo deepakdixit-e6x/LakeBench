@@ -88,7 +88,36 @@ def test_images_must_cover_every_engine():
         lb.build_service_catalog(images)
 
 
-@pytest.mark.parametrize("images", [["not", "a", "mapping"], {"duckdb": ""}, {"duckdb": 3}])
+def test_images_can_carry_readable_tags():
+    import lakebench_api as lb
+
+    digests = _all_images(dataset="registry.example/lakebench-runner@sha256:" + "1" * 64)
+    images = {k: {"image": v, "tag": f"registry.example/lakebench-runner:1.0-{k}"} for k, v in digests.items()}
+    catalog = lb.build_service_catalog(images)["images"]
+    # The pinned reference stays where it was; the tag is added beside it.
+    assert catalog["base"] == digests["base"] and catalog["dataset"] == digests["dataset"]
+    assert catalog["engines"]["starburst_galaxy"] == {
+        "extra": "trino",
+        "image": digests["trino"],
+        "tag": "registry.example/lakebench-runner:1.0-trino",
+    }
+    assert catalog["tags"] == {k: f"registry.example/lakebench-runner:1.0-{k}" for k in digests}
+    assert set(catalog["loaders"].values()) == {digests["dataset"]}
+    # Plain strings still work and add no tags.
+    assert "tags" not in lb.build_service_catalog(digests)["images"]
+
+
+@pytest.mark.parametrize(
+    "images",
+    [
+        ["not", "a", "mapping"],
+        {"duckdb": ""},
+        {"duckdb": 3},
+        {"duckdb": {"tag": "x:1"}},
+        {"duckdb": {"image": "x@sha256:1", "tag": ""}},
+        {"duckdb": {"image": "x@sha256:1", "digest": "y"}},
+    ],
+)
 def test_malformed_images_are_rejected(images):
     import lakebench_api as lb
 
