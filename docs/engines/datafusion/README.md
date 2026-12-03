@@ -93,7 +93,14 @@ used, registration fails.
   shares and spill to the OS temp directory (DataFusion's default disk manager).
 - `greedy`: reservations are served first come, first served, up to the limit.
 - `auto` (default): `greedy` when Delta tables are read through `arrow_dataset` (always the
-  case on `s3://`), `fair` otherwise. The pool used is reported as `memory_pool`.
+  case on `s3://`), `fair` otherwise. The pool used is reported as `memory_pool`
+  (`fair_spill`, `greedy` or `unbounded`); `memory_pool` without `memory_limit` is rejected.
+
+Since e6.10, memory-bounded runs over `arrow_dataset` (including every `s3://` run) use the
+greedy pool unless `memory_pool="fair"` is set, so their timings are not directly comparable
+with earlier fair-pool runs. On TPC-H SF1 (all 22 queries) greedy passed every run at 3 GB
+and 1 GB, while fair hung in 1 of 3 runs at 3 GB and 2 of 2 at 1 GB. Greedy can, in
+principle, fail a query that fair would have spilled (one operator may take the whole pool).
 
 Known limits with DataFusion 54 / deltalake 1.6.2 (measured on TPC-H SF1 q18, 3 GB pool):
 

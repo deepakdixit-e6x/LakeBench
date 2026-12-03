@@ -5,9 +5,16 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from ..catalogs import CatalogEvidence, EngineCatalogSupport, catalog_operations
-from ..config_schema import ConfigField, ConfigSchema
+from ..config_schema import ConfigField, ConfigIssue, ConfigSchema
 from ..descriptors import EngineCapabilities
 from ..registry import EngineSpec
+
+
+def _memory_pool_needs_limit(config: Mapping[str, Any]) -> list:
+    if config.get("memory_pool", "auto") != "auto" and config.get("memory_limit") is None:
+        return [ConfigIssue("memory_pool", "needs memory_limit; without a limit the pool is unbounded")]
+    return []
+
 
 CONFIG = ConfigSchema(
     schema_version=1,
@@ -48,7 +55,8 @@ CONFIG = ConfigSchema(
             enum=("auto", "fair", "greedy"),
             description=(
                 "Pool kind used with memory_limit. auto: greedy when Delta is read through arrow_dataset "
-                "(always on s3://; the fair pool's spilling can hang there), fair otherwise."
+                "(always on s3://; the fair pool's spilling can hang there), fair otherwise. Reported as "
+                "memory_pool: fair_spill, greedy or unbounded."
             ),
         ),
         ConfigField(
@@ -67,6 +75,7 @@ CONFIG = ConfigSchema(
         ),
     ),
     mutually_exclusive=(("cost_per_vcore_hour", "cost_per_hour"),),
+    cross_field_checks=(_memory_pool_needs_limit,),
 )
 
 

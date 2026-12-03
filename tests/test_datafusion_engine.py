@@ -523,7 +523,7 @@ def test_tpch_query_mode_through_the_runner_registers_tables_first(pa, tmp_path)
         ({"memory_limit": "1G", "delta_provider": "arrow_dataset"}, "greedy"),  # auto, arrow dataset
         ({"memory_limit": "1G", "delta_provider": "arrow_dataset", "memory_pool": "fair"}, "fair_spill"),
         ({"memory_limit": "1G", "memory_pool": "greedy"}, "greedy"),
-        ({"memory_pool": "greedy"}, "unbounded"),  # no limit: no pool
+        ({}, "unbounded"),  # no limit: no pool
     ],
 )
 def test_memory_pool_kind(tmp_path, kwargs, expected):
@@ -542,6 +542,8 @@ def test_memory_pool_auto_is_greedy_on_s3():
 def test_memory_pool_is_validated(tmp_path):
     with pytest.raises(ValueError, match="memory_pool must be one of"):
         DataFusion(schema_or_working_directory_uri=str(tmp_path), memory_limit="1G", memory_pool="spill")
+    with pytest.raises(ValueError, match="needs memory_limit"):
+        DataFusion(schema_or_working_directory_uri=str(tmp_path), memory_pool="greedy")
 
 
 def test_lakebench_api_passes_memory_pool(tmp_path):
@@ -552,4 +554,8 @@ def test_lakebench_api_passes_memory_pool(tmp_path):
     )
     assert engine.memory_pool == "greedy"
     field = {f.name: f for f in api.registry.get_engine_spec("datafusion").config.fields}["memory_pool"]
-    assert field.default == "auto" and tuple(field.enum) == ("auto", "fair", "greedy")
+    from lakebench.engines.datafusion import MEMORY_POOLS
+
+    assert field.default == "auto" and tuple(field.enum) == MEMORY_POOLS
+    with pytest.raises(Exception, match="needs memory_limit"):
+        api.create_engine("datafusion", {"schema_or_working_directory_uri": str(tmp_path), "memory_pool": "fair"})

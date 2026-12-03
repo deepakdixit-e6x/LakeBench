@@ -316,6 +316,8 @@ class DataFusion(BaseEngine):
             Arrow dataset bridge (``arrow_dataset``, always on s3://) and ``"fair"`` otherwise:
             with DataFusion 54, queries over Arrow dataset tables can hang (no error, no progress)
             when the fair pool makes operators spill (seen on TPC-H q18 at SF1 with 3 GB).
+            The pool used is reported as ``memory_pool``: ``"fair_spill"``, ``"greedy"`` or
+            ``"unbounded"``.
         config_options : mapping, optional
             Additional ``datafusion.*`` configuration keys applied with ``SET``.
         cost_per_vcore_hour : float, optional
@@ -329,6 +331,8 @@ class DataFusion(BaseEngine):
             raise ValueError(f"table_format must be one of {TABLE_FORMATS}, got {table_format!r}.")
         if memory_pool not in MEMORY_POOLS:
             raise ValueError(f"memory_pool must be one of {MEMORY_POOLS}, got {memory_pool!r}.")
+        if memory_pool != "auto" and memory_limit is None:
+            raise ValueError("memory_pool needs memory_limit; without a limit the pool is unbounded.")
         if delta_provider not in DELTA_PROVIDERS:
             raise ValueError(f"delta_provider must be one of {DELTA_PROVIDERS}, got {delta_provider!r}.")
         for name, value in (("target_partitions", target_partitions), ("batch_size", batch_size)):
