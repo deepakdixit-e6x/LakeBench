@@ -62,7 +62,8 @@ class _TPCDSRsDataGenerator(_TpcgenRsDataGenerator):
             (0, 18000, 102000, 204000, 264000, 300000, 360000, 402000, 462000, 502000),
         ),
         "promotion": ("logarithmic", (0, 300, 500, 1000, 1300, 1500, 1800, 2000, 2300, 2500)),
-        "reason": ("static", (0, 75, 75, 75, 75, 75, 75, 75, 75, 75)),
+        # Grows with scale (dsdgen/tpcgen-cli: 35 at SF1 ... 75 at SF100000), not static.
+        "reason": ("logarithmic", (0, 35, 45, 55, 60, 65, 67, 70, 72, 75)),
         "ship_mode": ("static", (0, 20, 20, 20, 20, 20, 20, 20, 20, 20)),
         "store": ("logarithmic", (0, 12, 102, 402, 804, 1002, 1350, 1500, 1704, 1902)),
         "time_dim": ("static", (0, 86400, 86400, 86400, 86400, 86400, 86400, 86400, 86400, 86400)),
