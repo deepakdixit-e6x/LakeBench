@@ -122,7 +122,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--images",
         help=(
             "catalog only: JSON file mapping each engine extra (and optionally 'base', 'dataset') to its "
-            'runner image reference, or to {"image": <reference>, "tag": <name:tag>}.'
+            'runner image reference, or to {"image": <reference>, "tag": <name:tag>}. '
+            "Default: the file in $LAKEBENCH_IMAGES_FILE (baked into release base images), if present."
         ),
     )
     parser.add_argument("--output", help="Write to this file instead of stdout.")

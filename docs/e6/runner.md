@@ -208,3 +208,13 @@ readable tag the image was pushed as. The release does this, so its catalog list
 "tag": "ghcr.io/<owner>/lakebench-runner:2.2.0-e6.11-duckdb"}` and `images.tags` maps `base`,
 `dataset` and every extra to its tag. Pull and pin `image` (the digest); `tag` names the same
 image for people and can be moved by a rebuild of the release.
+
+The release **base image carries this mapping** for the dataset and engine images: the release
+builds it last, bakes the pushed images' digests and tags into `/opt/lakebench/images.json`
+(`$LAKEBENCH_IMAGES_FILE` overrides the path), and checks it before pushing. So `describe catalog` in the release
+base image reports `images.engines.*` and `images.dataset` with no `--images` file (an explicit
+`--images` still wins). The baked mapping is optional: engines it does not cover are left
+out, and an unreadable file is a warning, not an error. The base image's own digest cannot be inside itself, so `images.base` is
+absent there; take it from the release notes or the release catalog asset. Images built locally
+(without `--build-arg IMAGES_JSON=...`) have no mapping, so `images` is absent. In Python:
+`lakebench_api.bundled_images()`.

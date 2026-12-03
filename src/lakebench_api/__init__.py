@@ -67,7 +67,12 @@ from .registry import (  # noqa: E402
     unregister_benchmark,
     unregister_engine,
 )
-from .service_catalog import SERVICE_CATALOG_FORMAT, ServiceCatalogError, build_service_catalog  # noqa: E402
+from .service_catalog import (  # noqa: E402
+    SERVICE_CATALOG_FORMAT,
+    ServiceCatalogError,
+    build_service_catalog,
+    bundled_images,
+)
 
 __all__ = [
     "DESCRIPTOR_VERSION",
@@ -105,6 +110,7 @@ __all__ = [
     "ScaleRange",
     "ServiceCatalogError",
     "build_service_catalog",
+    "bundled_images",
     "create_benchmark",
     "create_engine",
     "describe_benchmarks",

@@ -37,6 +37,11 @@ LABEL org.opencontainers.image.title="lakebench-runner" \
       org.opencontainers.image.description="LakeBench job runner (extras: ${EXTRAS:-none})"
 COPY --from=build /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:${PATH}" PYTHONUNBUFFERED=1
+# IMAGES_JSON (release base image only): the other runner images' references, written to
+# /opt/lakebench/images.json, so `describe catalog` reports images.* without an --images file.
+# Left empty (every other image, local builds) no file is written and the catalog has no images.
+ARG IMAGES_JSON=""
+RUN if [ -n "$IMAGES_JSON" ]; then mkdir -p /opt/lakebench && printf '%s' "$IMAGES_JSON" > /opt/lakebench/images.json; fi
 RUN useradd --create-home --uid 10001 runner
 USER runner
 WORKDIR /home/runner

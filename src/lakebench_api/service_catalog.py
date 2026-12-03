@@ -16,12 +16,17 @@ With a ``dataset`` image, ``images.generators`` and ``images.loaders`` map every
 ``engines[].dependencies.installed`` describes the environment that produced the
 document. The release document is produced in the base image, where no engine SDK is
 installed, so it is ``false`` for every engine there; ``images`` says where each engine runs.
+
+The release base image also carries that mapping (``/opt/lakebench/images.json``), so
+``describe catalog`` inside it reports ``images`` without an ``--images`` file.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import platform
+import warnings
 from typing import Any, Mapping
 
 from .descriptors import DESCRIPTOR_VERSION
@@ -34,6 +39,10 @@ SERVICE_CATALOG_FORMAT = "lakebench.service_catalog/1"
 BASE_IMAGE_KEY = "base"
 #: Key of the dataset image (generators + loaders, no engine SDK) in an images mapping.
 DATASET_IMAGE_KEY = "dataset"
+#: Environment variable overriding where the baked images file is read from.
+IMAGES_FILE_ENV = "LAKEBENCH_IMAGES_FILE"
+#: Where the release base image bakes its images file (docker/runner/Dockerfile, IMAGES_JSON).
+DEFAULT_IMAGES_FILE = "/opt/lakebench/images.json"
 
 
 class ServiceCatalogError(ValueError):
@@ -69,8 +78,14 @@ def _image_entries(images: Mapping[str, Any]) -> dict[str, dict[str, str]]:
     return entries
 
 
-def _engine_images(engines: list[dict[str, Any]], entries: Mapping[str, dict[str, str]]) -> dict[str, Any]:
-    """Maps each engine to the image built with its install extra; every engine must have one."""
+def _engine_images(
+    engines: list[dict[str, Any]], entries: Mapping[str, dict[str, str]], strict: bool = True
+) -> dict[str, Any]:
+    """Maps each engine to the image built with its install extra.
+
+    ``strict``: every engine must have one (an explicit mapping); otherwise (the baked mapping)
+    engines it does not cover are left out.
+    """
     by_engine = {}
     missing = []
     for engine in engines:
@@ -80,7 +95,7 @@ def _engine_images(engines: list[dict[str, Any]], entries: Mapping[str, dict[str
             missing.append(f"{engine['engine_id']} (extra {extra!r})")
             continue
         by_engine[engine["engine_id"]] = {"extra": extra, **entry}
-    if missing:
+    if missing and strict:
         raise ServiceCatalogError("No image for engine(s): " + ", ".join(missing) + ".")
     result: dict[str, Any] = {"engines": by_engine}
     for key in (BASE_IMAGE_KEY, DATASET_IMAGE_KEY):
@@ -110,6 +125,31 @@ def _dataset_images(document: dict[str, Any], images: Mapping[str, dict[str, str
     document["images"]["loaders"] = {loader["loader_id"]: ref for loader in document["loaders"]}
 
 
+def bundled_images() -> dict[str, Any] | None:
+    """The images mapping baked into this installation, or None when there is none.
+
+    Release base images carry the dataset and engine images' references (digest + tag) in
+    ``/opt/lakebench/images.json`` (``$LAKEBENCH_IMAGES_FILE`` overrides the path); the base
+    image's own digest cannot be inside itself, so it is not in the file. Other images and
+    installations have no such file. The mapping is optional, so a problem with it is a warning
+    (and None), never an error.
+    """
+    override = os.environ.get(IMAGES_FILE_ENV)
+    path = override or DEFAULT_IMAGES_FILE
+    if not os.path.isfile(path):
+        if override:
+            warnings.warn(f"${IMAGES_FILE_ENV}={override} is not a file; catalog has no images.", stacklevel=2)
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            images = json.load(handle)
+        _image_entries(images)
+    except (OSError, ValueError) as exc:  # ServiceCatalogError is a ValueError
+        warnings.warn(f"Ignoring unreadable images file {path}: {exc}", stacklevel=2)
+        return None
+    return images
+
+
 def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Builds the ``lakebench.service_catalog/1`` document.
 
@@ -117,7 +157,9 @@ def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, 
     ``"base"`` / ``"dataset"`` to an image reference, preferably pinned by digest, or to
     ``{"image": ref, "tag": name:tag}`` to also record the readable tag (reported under
     ``images.tags`` and ``images.engines.<id>.tag``). When given, every registered engine must
-    have an image for its extra, or `ServiceCatalogError` is raised.
+    have an image for its extra, or `ServiceCatalogError` is raised. Without ``images`` the
+    mapping baked into the installation (`bundled_images`) is used, if there is one, and
+    engines it does not cover are left out of ``images.engines``.
     """
     # Imported here because the package __init__ re-exports this module.
     from . import (
@@ -145,9 +187,12 @@ def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, 
         "qualification": to_document(describe_compatibility()),
         "dataset_checks": describe_dataset_checks(),
     }
+    strict = images is not None
+    if images is None:
+        images = bundled_images()
     if images is not None:
         entries = _image_entries(images)
-        document["images"] = _engine_images(engines, entries)
+        document["images"] = _engine_images(engines, entries, strict=strict)
         _dataset_images(document, entries)
     return document
 
