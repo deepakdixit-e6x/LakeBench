@@ -30,7 +30,8 @@ engine = DataFusion(
     delta_provider="delta_table_provider", # or "arrow_dataset"
     target_partitions=8,                   # optional; DataFusion defaults to the CPU count
     batch_size=8192,                       # optional
-    memory_limit="16G",                    # optional; fair spill pool, unbounded if omitted
+    memory_limit="16G",                    # optional; unbounded if omitted
+    memory_pool="auto",                    # "auto" (default), "fair" or "greedy"; see Memory
     config_options={"datafusion.optimizer.max_passes": "3"},  # optional, any datafusion.* key
 )
 
@@ -83,6 +84,26 @@ equivalent performance configurations. The provider is recorded in
 
 There is no silent fallback between providers: if the Delta FFI provider cannot be
 used, registration fails.
+
+## Memory
+
+`memory_limit` bounds DataFusion's memory pool; `memory_pool` picks its kind:
+
+- `fair`: DataFusion's fair spill pool. Spillable operators (sorts, aggregates) get equal
+  shares and spill to the OS temp directory (DataFusion's default disk manager).
+- `greedy`: reservations are served first come, first served, up to the limit.
+- `auto` (default): `greedy` when Delta tables are read through `arrow_dataset` (always the
+  case on `s3://`), `fair` otherwise. The pool used is reported as `memory_pool`.
+
+Known limits with DataFusion 54 / deltalake 1.6.2 (measured on TPC-H SF1 q18, 3 GB pool):
+
+- Arrow dataset tables with the fair pool can **hang** (no error, no progress) once
+  operators start spilling: 2–6 of 8 runs. The greedy pool and an unbounded pool never hung.
+- Hash-join build sides cannot spill. With the deltalake FFI provider the pool accounting
+  is far above real use (q18 fails even with an 8 GB pool while the process peaks at about
+  1.4 GB unbounded), so memory-bounded runs over FFI tables may need
+  `config_options={"datafusion.optimizer.prefer_hash_join": "false"}` (sort-merge joins,
+  which spill; about 2x slower overall on SF1) or a larger limit.
 
 ## SQL rendering
 

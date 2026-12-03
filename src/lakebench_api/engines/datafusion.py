@@ -39,7 +39,17 @@ CONFIG = ConfigSchema(
             "memory_limit",
             "string",
             pattern=r"^[0-9]+(\.[0-9]+)?[KMG]$",
-            description="Fair spill memory pool size, e.g. '8G'. Unbounded when omitted.",
+            description="Memory pool size, e.g. '8G'. Unbounded when omitted.",
+        ),
+        ConfigField(
+            "memory_pool",
+            "string",
+            default="auto",
+            enum=("auto", "fair", "greedy"),
+            description=(
+                "Pool kind used with memory_limit. auto: greedy when Delta is read through arrow_dataset "
+                "(always on s3://; the fair pool's spilling can hang there), fair otherwise."
+            ),
         ),
         ConfigField(
             "config_options",
@@ -68,6 +78,7 @@ def build(engine_class: type, config: Mapping[str, Any]):
         target_partitions=config.get("target_partitions"),
         batch_size=config.get("batch_size"),
         memory_limit=config.get("memory_limit"),
+        memory_pool=config.get("memory_pool", "auto"),
         config_options=config.get("config_options"),
         cost_per_vcore_hour=config.get("cost_per_vcore_hour"),
         cost_per_hour=config.get("cost_per_hour"),
