@@ -589,7 +589,8 @@ def test_shared_cli_runner_accepts_future_tpch_command(monkeypatch, fake_executa
     )
 
 
-# Row counts measured from the pinned tpcgen-cli (`tpcds dat`) output; the reason table
+# Row counts measured from the pinned tpcgen-cli (`tpcds dat`) output at every defined scale
+# (SF300 and up: the small tables only); the reason table
 # grows with scale, so a static 75 failed every load at SF1 ("read 35 rows, expected 75").
 _MEASURED_DIMENSION_ROWS = {
     1: {"call_center": 6, "catalog_page": 11718, "customer": 100000, "customer_address": 50000,
@@ -602,8 +603,12 @@ _MEASURED_DIMENSION_ROWS = {
     100: {"call_center": 30, "catalog_page": 20400, "customer": 2000000, "customer_address": 1000000,
           "item": 204000, "promotion": 1000, "reason": 55, "store": 402, "warehouse": 15, "web_page": 2040,
           "web_site": 24},
-    1000: {"reason": 65, "store": 1002, "web_site": 54},
-    100000: {"reason": 75, "call_center": 60},
+    300: {"call_center": 36, "catalog_page": 26000, "promotion": 1300, "reason": 60, "store": 804, "warehouse": 17, "web_page": 2604, "web_site": 42},
+    1000: {"call_center": 42, "catalog_page": 30000, "promotion": 1500, "reason": 65, "store": 1002, "warehouse": 20, "web_page": 3000, "web_site": 54},
+    3000: {"call_center": 48, "catalog_page": 36000, "promotion": 1800, "reason": 67, "store": 1350, "warehouse": 22, "web_page": 3600, "web_site": 66},
+    10000: {"call_center": 54, "catalog_page": 40000, "promotion": 2000, "reason": 70, "store": 1500, "warehouse": 25, "web_page": 4002, "web_site": 78},
+    30000: {"call_center": 60, "catalog_page": 46000, "promotion": 2300, "reason": 72, "store": 1704, "warehouse": 27, "web_page": 4602, "web_site": 84},
+    100000: {"call_center": 60, "catalog_page": 50000, "promotion": 2500, "reason": 75, "store": 1902, "warehouse": 30, "web_page": 5004, "web_site": 96},
 }  # fmt: skip
 
 
