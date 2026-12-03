@@ -527,6 +527,8 @@ def test_tpch_query_mode_through_the_runner_registers_tables_first(pa, tmp_path)
     ],
 )
 def test_memory_pool_kind(tmp_path, kwargs, expected):
+    pytest.importorskip("datafusion")
+    pytest.importorskip("deltalake")
     engine = DataFusion(schema_or_working_directory_uri=str(tmp_path), **kwargs)
     assert engine.memory_pool == expected
     assert engine.extended_engine_metadata["memory_pool"] == expected
@@ -540,6 +542,8 @@ def test_memory_pool_auto_is_greedy_on_s3():
 
 
 def test_memory_pool_is_validated(tmp_path):
+    pytest.importorskip("datafusion")
+    pytest.importorskip("deltalake")
     with pytest.raises(ValueError, match="memory_pool must be one of"):
         DataFusion(schema_or_working_directory_uri=str(tmp_path), memory_limit="1G", memory_pool="spill")
     with pytest.raises(ValueError, match="needs memory_limit"):
@@ -547,6 +551,8 @@ def test_memory_pool_is_validated(tmp_path):
 
 
 def test_lakebench_api_passes_memory_pool(tmp_path):
+    pytest.importorskip("datafusion")
+    pytest.importorskip("deltalake")
     api = pytest.importorskip("lakebench_api", reason="lakebench_api requires Python 3.10+")
     engine = api.create_engine(
         "datafusion",
