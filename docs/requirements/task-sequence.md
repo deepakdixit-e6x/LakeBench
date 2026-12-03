@@ -187,3 +187,4 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-03: DataFusion memory_pool (auto/fair/greedy): greedy for arrow_dataset tables, where the fair pool's spilling can hang.
 - 2026-12-03: release v2.2.0-e6.10 prepared (DataFusion memory_pool; greedy for arrow_dataset).
 - 2026-12-03: service catalog records each runner image's readable tag (`images.tags`, `images.engines.<id>.tag`) beside its digest.
+- 2026-12-03: release base image bakes the other runner images' digests/tags ($LAKEBENCH_IMAGES_FILE); `describe catalog` there reports images without --images.

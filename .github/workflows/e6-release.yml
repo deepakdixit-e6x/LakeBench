@@ -122,12 +122,16 @@ jobs:
           echo '{}' > images.json
           # "base" has no engine extra: LakeBench plus the API layer, enough for `describe`.
           # "dataset" generates and loads data (bundled tpcgen-cli + the loader extras), no engine.
-          for extra in base dataset $ENGINE_EXTRAS; do
+          # base is built last so it can carry the other images' digests (IMAGES_JSON): `describe
+          # catalog` in it then reports images.* without an --images file.
+          for extra in dataset $ENGINE_EXTRAS base; do
             ref="$IMAGE:${tag#v}-$extra"
             build_extras="$extra"
-            if [ "$extra" = base ]; then build_extras=""; fi
+            images_json=""
+            if [ "$extra" = base ]; then build_extras=""; images_json="$(jq -c . images.json)"; fi
             if [ "$extra" = dataset ]; then build_extras="$DATASET_EXTRAS"; fi
             docker build -f docker/runner/Dockerfile --build-arg EXTRAS="$build_extras" \
+              --build-arg IMAGES_JSON="$images_json" \
               --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
               --label org.opencontainers.image.version="${tag#v}" -t "$ref" .
             if [ "$extra" = dataset ]; then
@@ -140,6 +144,11 @@ jobs:
                 docker run --rm -v "$work:/work" "$ref" run --job "/work/$job.json" --result "/work/$job-result.json"
                 jq -e '.outcome == "completed" and (.datasets.loaded.tables | length) == 8 and .verification.status == "passed"' "$work/$job-result.json"
               done
+            fi
+            if [ "$extra" = base ] && grep -q IMAGES_JSON docker/runner/Dockerfile; then
+              # The baked mapping must cover every engine (describe exits 4 otherwise).
+              docker run --rm "$ref" describe catalog \
+                | jq -e '(.images.engines | length) > 0 and all(.images.engines[]; .tag != null) and .images.dataset != null'
             fi
             docker push -q "$ref"
             digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")

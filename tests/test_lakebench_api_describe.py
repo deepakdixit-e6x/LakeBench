@@ -219,3 +219,45 @@ def test_run_usage_names_the_entrypoint():
     proc = _cli("run")
     assert proc.returncode == 2
     assert "python -m lakebench_api run" in proc.stderr and "__main__.py" not in proc.stderr
+
+
+def test_bundled_images_file_is_used_without_an_images_argument(tmp_path, monkeypatch):
+    import lakebench_api as lb
+
+    images = _all_images(dataset="registry.example/lakebench-runner@sha256:" + "1" * 64)
+    del images["base"]  # a base image cannot carry its own digest
+    bundled = {k: {"image": v, "tag": f"registry.example/lakebench-runner:1.0-{k}"} for k, v in images.items()}
+    path = tmp_path / "images.json"
+    path.write_text(json.dumps(bundled))
+    monkeypatch.setenv("LAKEBENCH_IMAGES_FILE", str(path))
+
+    assert lb.bundled_images() == bundled
+    catalog = lb.build_service_catalog()["images"]
+    assert catalog["engines"]["e6data"] == {
+        "extra": "e6data",
+        "image": images["e6data"],
+        "tag": "registry.example/lakebench-runner:1.0-e6data",
+    }
+    assert catalog["dataset"] == images["dataset"] and "base" not in catalog
+    # An explicit mapping wins over the bundled one.
+    explicit = _all_images()
+    assert lb.build_service_catalog(explicit)["images"]["engines"]["e6data"]["image"] == explicit["e6data"]
+    # The CLI reads the same file.
+    proc = _cli("describe", "catalog")
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["images"]["engines"]["trino"]["tag"].endswith("1.0-trino")
+
+
+def test_bundled_images_absent_or_unreadable(tmp_path, monkeypatch):
+    import lakebench_api as lb
+
+    monkeypatch.setenv("LAKEBENCH_IMAGES_FILE", str(tmp_path / "missing.json"))
+    assert lb.bundled_images() is None
+    assert "images" not in lb.build_service_catalog()
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    monkeypatch.setenv("LAKEBENCH_IMAGES_FILE", str(bad))
+    with pytest.raises(lb.ServiceCatalogError, match="Unreadable images file"):
+        lb.build_service_catalog()
+    assert _cli("describe", "catalog").returncode == 4

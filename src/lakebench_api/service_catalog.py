@@ -16,11 +16,15 @@ With a ``dataset`` image, ``images.generators`` and ``images.loaders`` map every
 ``engines[].dependencies.installed`` describes the environment that produced the
 document. The release document is produced in the base image, where no engine SDK is
 installed, so it is ``false`` for every engine there; ``images`` says where each engine runs.
+
+The release base image also carries that mapping (``$LAKEBENCH_IMAGES_FILE``), so
+``describe catalog`` inside it reports ``images`` without an ``--images`` file.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import platform
 from typing import Any, Mapping
 
@@ -34,6 +38,9 @@ SERVICE_CATALOG_FORMAT = "lakebench.service_catalog/1"
 BASE_IMAGE_KEY = "base"
 #: Key of the dataset image (generators + loaders, no engine SDK) in an images mapping.
 DATASET_IMAGE_KEY = "dataset"
+#: Environment variable naming an images file baked into an image (the release's base image),
+#: used when no images mapping is passed.
+IMAGES_FILE_ENV = "LAKEBENCH_IMAGES_FILE"
 
 
 class ServiceCatalogError(ValueError):
@@ -110,6 +117,23 @@ def _dataset_images(document: dict[str, Any], images: Mapping[str, dict[str, str
     document["images"]["loaders"] = {loader["loader_id"]: ref for loader in document["loaders"]}
 
 
+def bundled_images() -> dict[str, Any] | None:
+    """The images mapping baked into this installation, or None when there is none.
+
+    Release base images carry the dataset and engine images' references (digest + tag) in the
+    file ``$LAKEBENCH_IMAGES_FILE``; the base image's own digest cannot be inside itself, so it
+    is not in the file. Elsewhere the variable is unset or the file is absent.
+    """
+    path = os.environ.get(IMAGES_FILE_ENV)
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise ServiceCatalogError(f"Unreadable images file {path} (${IMAGES_FILE_ENV}): {exc}") from exc
+
+
 def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Builds the ``lakebench.service_catalog/1`` document.
 
@@ -117,7 +141,8 @@ def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, 
     ``"base"`` / ``"dataset"`` to an image reference, preferably pinned by digest, or to
     ``{"image": ref, "tag": name:tag}`` to also record the readable tag (reported under
     ``images.tags`` and ``images.engines.<id>.tag``). When given, every registered engine must
-    have an image for its extra, or `ServiceCatalogError` is raised.
+    have an image for its extra, or `ServiceCatalogError` is raised. Without ``images`` the
+    mapping baked into the installation (`bundled_images`) is used, if there is one.
     """
     # Imported here because the package __init__ re-exports this module.
     from . import (
@@ -145,6 +170,8 @@ def build_service_catalog(images: Mapping[str, Any] | None = None) -> dict[str, 
         "qualification": to_document(describe_compatibility()),
         "dataset_checks": describe_dataset_checks(),
     }
+    if images is None:
+        images = bundled_images()
     if images is not None:
         entries = _image_entries(images)
         document["images"] = _engine_images(engines, entries)
