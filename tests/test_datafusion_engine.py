@@ -536,6 +536,8 @@ def test_memory_pool_kind(tmp_path, kwargs, expected):
 
 
 def test_memory_pool_auto_is_greedy_on_s3():
+    pytest.importorskip("datafusion")
+    pytest.importorskip("deltalake")
     engine = DataFusion(schema_or_working_directory_uri="s3://bucket/tpch", memory_limit="1G",
                         storage_options={"aws_region": "us-east-1"})  # fmt: skip
     assert engine.table_provider == "arrow_dataset" and engine.memory_pool == "greedy"
