@@ -189,3 +189,4 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-03: service catalog records each runner image's readable tag (`images.tags`, `images.engines.<id>.tag`) beside its digest.
 - 2026-12-03: release base image bakes the other runner images' digests/tags ($LAKEBENCH_IMAGES_FILE); `describe catalog` there reports images without --images.
 - 2026-12-03: TPC-DS `reason` row counts fixed (35 at SF1 ... 75 at SF100000, measured from tpcgen-cli); the static 75 failed every TPC-DS load.
+- 2026-12-05: ADR-0006 (plan): register loaded datasets in AWS Glue (first) and Unity Catalog OSS (later); every engine must read Glue-registered tables; Iceberg is the cross-engine Glue format. Not implemented yet.

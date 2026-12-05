@@ -64,7 +64,7 @@ Datasets are written once by one loader process per table, then only read. On S3
 loader therefore enables delta-rs's `AWS_S3_ALLOW_UNSAFE_RENAME` unless the caller
 configures a locking provider or sets it. Phase 1 writes tables by path only: no
 Glue/Unity/REST catalog. Registering tables for remote engines (engine-native SQL such as
-Trino `register_table`, or catalog APIs) is a later, optional stage.
+Trino `register_table`, or catalog APIs) is a later, optional stage. Planned in ADR-0006 (Glue, then Unity Catalog OSS).
 
 ### 5. Output manifest and lineage
 
