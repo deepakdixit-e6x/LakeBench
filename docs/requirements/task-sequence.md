@@ -191,3 +191,4 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-03: TPC-DS `reason` row counts fixed (35 at SF1 ... 75 at SF100000, measured from tpcgen-cli); the static 75 failed every TPC-DS load.
 - 2026-12-05: ADR-0006 (plan): register loaded datasets in AWS Glue (first) and Unity Catalog OSS (later); every engine must read Glue-registered tables; Iceberg is the cross-engine Glue format. Not implemented yet.
 - 2026-12-05: ADR-0006 phase 1: `lakebench.catalogs` Glue registration (Delta and Iceberg), dataset-job `register` section, `glue` extra, Glue registration capability in catalog descriptors; tested against moto.
+- 2026-12-05: release v2.2.0-e6.11 prepared (catalog image tags and bundled image map, TPC-DS reason row counts, Glue registration).
