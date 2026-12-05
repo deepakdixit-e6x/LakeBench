@@ -37,6 +37,14 @@ def _region_nation(root):
         pq.write_table(table, root / name / f"{name}.parquet")
 
 
+@pytest.fixture(autouse=True)
+def local_locations(monkeypatch):
+    # moto mocks Glue, not the data: tests register tables written to local folders.
+    from lakebench.catalogs import glue
+
+    monkeypatch.setattr(glue, "ALLOW_LOCAL_LOCATIONS", True)
+
+
 @pytest.fixture()
 def aws(monkeypatch):
     for name, value in {
@@ -129,24 +137,92 @@ def test_if_exists_fail_skip_and_replace(aws, loaded):
     assert aws.get_table(DatabaseName=DATABASE, Name="region")["Table"]["Parameters"]["table_type"] == "ICEBERG"
 
 
-def test_failed_replace_restores_the_previous_entry(aws, loaded, monkeypatch):
+def test_replace_reads_storage_before_touching_the_catalog(aws, loaded, monkeypatch):
     from lakebench.catalogs import _schema, register_dataset
 
     manifest = loaded["delta"]
     register_dataset(manifest, "glue", {"database": DATABASE})
-    before = aws.get_table(DatabaseName=DATABASE, Name="region")["Table"]["StorageDescriptor"]
 
     def broken(location, storage_options):
         raise OSError("schema unreadable")
 
     monkeypatch.setattr("lakebench.catalogs.glue.delta_schema", broken)
     result = register_dataset(manifest, "glue", {"database": DATABASE}, if_exists="replace")
-    assert result.status == "failed"
-    assert all("schema unreadable" in t.error and "restored" in t.error for t in result.tables)
-    after = aws.get_table(DatabaseName=DATABASE, Name="region")["Table"]
-    assert after["StorageDescriptor"]["Location"] == before["Location"]
-    assert after["Parameters"]["table_type"] == "DELTA"
+    assert result.status == "failed" and all("schema unreadable" in t.error for t in result.tables)
+    # The schema read failed before anything was deleted: the entries are untouched.
+    assert aws.get_table(DatabaseName=DATABASE, Name="region")["Table"]["Parameters"]["table_type"] == "DELTA"
     assert _schema.hive_type("decimal(15, 2)") == "decimal(15,2)"
+
+
+class _FailingCreate:
+    """A Glue client whose next create_table for a new entry fails (the restore then succeeds)."""
+
+    def __init__(self, client):
+        self._client, self.failures = client, 1
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def create_table(self, **kwargs):
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("CreateTable throttled")
+        return self._client.create_table(**kwargs)
+
+
+def test_failed_replace_restores_the_previous_entry(aws, loaded):
+    from lakebench.catalogs import register_dataset
+
+    register_dataset(loaded["delta"], "glue", {"database": DATABASE}, table_prefix="r_")
+    before = aws.get_table(DatabaseName=DATABASE, Name="r_region")["Table"]["StorageDescriptor"]["Location"]
+    client = _FailingCreate(aws)
+    result = register_dataset(
+        loaded["delta"], "glue", {"database": DATABASE}, table_prefix="r_", if_exists="replace", client=client
+    )
+    failed = [t for t in result.tables if t.status == "failed"]
+    assert len(failed) == 1 and "throttled" in failed[0].error and "restored" in failed[0].error
+    after = aws.get_table(DatabaseName=DATABASE, Name=f"r_{failed[0].name}")["Table"]
+    assert after["Parameters"]["table_type"] == "DELTA"
+    assert aws.get_table(DatabaseName=DATABASE, Name="r_region")["Table"]["StorageDescriptor"]["Location"] == before
+
+
+def test_skip_and_replace_refuse_entries_that_are_not_this_table(aws, loaded):
+    from lakebench.catalogs import register_dataset
+
+    register_dataset(loaded["delta"], "glue", {"database": DATABASE})
+    # skip: an entry for another format or location is not "already registered".
+    stale = register_dataset(loaded["iceberg"], "glue", {"database": DATABASE}, if_exists="skip")
+    assert stale.status == "failed" and all("not skipped" in t.error for t in stale.tables)
+    # replace: a Hive table (partitions a restore could not bring back) is never replaced.
+    aws.create_table(
+        DatabaseName=DATABASE,
+        TableInput={
+            "Name": "hive_t",
+            "TableType": "EXTERNAL_TABLE",
+            "PartitionKeys": [{"Name": "p", "Type": "string"}],
+            "StorageDescriptor": {"Columns": [{"Name": "a", "Type": "int"}], "Location": "s3://b/hive_t"},
+        },
+    )
+    import dataclasses
+
+    from lakebench.dataset.manifest import TableEntry
+
+    manifest = dataclasses.replace(
+        loaded["delta"], tables=(TableEntry("t", location=loaded["delta"].tables[0].location),)
+    )
+    hive = register_dataset(manifest, "glue", {"database": DATABASE}, table_prefix="hive_", if_exists="replace")
+    assert hive.status == "failed" and "only Delta or Iceberg" in hive.tables[0].error
+    assert aws.get_table(DatabaseName=DATABASE, Name="hive_t")["Table"]["PartitionKeys"]
+
+
+def test_glue_entries_must_be_on_s3(aws, loaded, monkeypatch):
+    from lakebench.catalogs import RegistrationError, glue, register_dataset
+
+    monkeypatch.setattr(glue, "ALLOW_LOCAL_LOCATIONS", False)
+    with pytest.raises(RegistrationError, match="must be on S3"):
+        register_dataset(loaded["delta"], "glue", {"database": DATABASE})
+    glue.check_location("s3a://bucket/t")
+    assert glue._glue_location("s3a://bucket/t/metadata/v1.json") == "s3://bucket/t/metadata/v1.json"
 
 
 def test_one_failing_table_does_not_stop_the_others(aws, loaded, monkeypatch):
@@ -285,7 +361,7 @@ def test_register_is_skipped_when_verification_fails(aws, tmp_path):
     )  # fmt: skip
     result = run_job(job)
     assert result["outcome"] == "completed_with_failures"
-    assert result["registration"]["status"] == "skipped"
+    assert result["registration"]["status"] == "skipped" and "not registered" in result["warning"]
     assert aws.get_databases()["DatabaseList"] == []
 
 
@@ -327,6 +403,11 @@ def test_failed_registration_fails_the_job(aws, tmp_path):
             "same dataset",
         ),
         (
+            {"verify": {"benchmark_id": "tpch", "location": "/a", "format": "parquet"},
+             "register": {"provider": "glue", "namespace": {"database": "d"}, "location": "/a"}},
+            "verify.format",
+        ),
+        (
             {"datagen": {"generator_id": "tpch_tpcgen", "scale_factor": 1, "target": "/r"},
              "register": {"provider": "glue", "namespace": {"database": "d"}}},
             "add 'load'",
@@ -338,6 +419,42 @@ def test_invalid_register_sections(sections, message):
 
     with pytest.raises(DatasetJobError, match=message):
         validate_dataset_job(_job(**sections))
+
+
+def test_job_rejects_local_targets_for_glue(monkeypatch):
+    from lakebench.catalogs import glue
+    from lakebench_api.dataset_jobs import DatasetJobError, validate_dataset_job
+
+    monkeypatch.setattr(glue, "ALLOW_LOCAL_LOCATIONS", False)
+    job = _job(
+        load={"benchmark_id": "tpch", "source": "/r", "target": "/work/delta"},
+        register={"provider": "glue", "namespace": {"database": "d"}},
+    )
+    with pytest.raises(DatasetJobError, match="must be on S3"):
+        validate_dataset_job(job)
+    job["load"]["target"] = "s3://bucket/delta"
+    validate_dataset_job(job)
+
+
+def test_register_only_refuses_a_verify_of_another_format(aws, tmp_path):
+    from lakebench_api.runner import run_job
+
+    _region_nation(tmp_path / "raw")
+    load = {"benchmark_id": "tpch", "source": str(tmp_path / "raw"), "target": str(tmp_path / "ice"),
+            "loader_id": "pyiceberg", "tables": ["region", "nation"]}  # fmt: skip
+    run_job(_job(load=load))
+    job = _job(
+        verify={"benchmark_id": "tpch", "location": str(tmp_path / "ice"), "format": "delta",
+                "levels": ["completeness"]},
+        register={"provider": "glue", "namespace": {"database": DATABASE}, "location": str(tmp_path / "ice")},
+    )  # fmt: skip
+    result = run_job(job)
+    if result.get("registration", {}).get("status") == "skipped":
+        # The Delta checks did not pass on Iceberg data: nothing registered either way.
+        assert result["outcome"] == "completed_with_failures"
+    else:
+        assert result["outcome"] == "failed" and "checked tpch delta" in result["error"]
+    assert aws.get_databases()["DatabaseList"] == []
 
 
 def test_register_secrets_are_scrubbed(aws, tmp_path, monkeypatch):

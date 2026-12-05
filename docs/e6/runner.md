@@ -149,15 +149,21 @@ engines read them by name. AWS Glue today; Unity Catalog OSS later.
 ```
 
 - With `load`: runs after the load, and after `verify` when present, only if it passed
-  (`passed` or `passed_with_warnings`; otherwise `registration.status` is `skipped`).
+  (`passed` or `passed_with_warnings`; otherwise `registration.status` is `skipped`, the
+  outcome is `completed_with_failures` and `warning` says why). Tables must be on S3
+  (`s3://` or `s3a://`; Glue entries use `s3://`).
   `verify.tables`, when set, must cover every loaded table.
 - Alone (a dataset loaded earlier): `location` (the loaded dataset's folder; its
   `_lakebench_manifest.json` is read) and `storage_options`. With a verify-only section, both
-  must name the same location and `verify.tables` must be omitted.
+  must name the same location, `verify.tables` must be omitted, and `verify.format` and
+  `benchmark_id` must match the dataset (checked against its manifest).
 - `namespace`: `{"database": ...}` for Glue (lower case, created when missing unless
   `create_namespace` is false). `table_prefix`: lower-case letters, digits, `_`.
-  `if_exists`: `fail` (default), `skip` or `replace` (the catalog entry only: it is deleted
-  and registered again, and restored if registering fails; data is never touched).
+  `if_exists`: `fail` (default), `skip` (only when the existing entry is this table: same
+  format and location or metadata file; otherwise the table fails) or `replace` (the catalog
+  entry only: storage is read first, then the entry is deleted and registered again, and
+  restored if registering fails; only Delta/Iceberg entries without Glue partition keys are
+  replaced; data is never touched).
 - Glue `options`: `region` (default: the storage options' region, then `AWS_REGION`),
   `catalog_id`, `endpoint_url`, `profile`, `aws_access_key_id`, `aws_secret_access_key`,
   `aws_session_token` (values may be `{"$env": ...}`; scrubbed). Without credentials the AWS

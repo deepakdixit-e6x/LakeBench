@@ -321,6 +321,7 @@ def _validate_register(register: Mapping[str, Any], datagen, load, verify) -> No
     prefix = register.get("table_prefix", "")
     if not isinstance(prefix, str) or not _TABLE_PREFIX.match(prefix):
         raise DatasetJobError("'register.table_prefix' may contain only lower-case letters, digits and '_'.")
+    location = load.get("target") if load is not None else register.get("location")
     if load is not None:
         given = sorted({"location", "storage_options"} & set(register))
         if given:
@@ -331,6 +332,10 @@ def _validate_register(register: Mapping[str, Any], datagen, load, verify) -> No
         if not isinstance(register.get("location"), str) or not register["location"]:
             raise DatasetJobError("Without 'load', 'register.location' must name the loaded dataset's folder.")
         _object(register.get("storage_options"), "register.storage_options")
+    try:
+        glue.check_location(location)
+    except RegistrationError as error:
+        raise DatasetJobError(f"register: {error}") from error
     if verify is not None:
         # Registered tables must all have been verified.
         checked = verify.get("tables")
@@ -340,6 +345,10 @@ def _validate_register(register: Mapping[str, Any], datagen, load, verify) -> No
             if checked is not None:
                 raise DatasetJobError(
                     "'register' registers every table of the dataset: 'verify.tables' must be omitted."
+                )
+            if verify.get("format", "parquet") not in ("delta", "iceberg"):
+                raise DatasetJobError(
+                    "With 'register', 'verify.format' must be the dataset's format (delta or iceberg)."
                 )
         elif checked is not None:
             registered = load.get("tables")
@@ -573,6 +582,12 @@ def run_dataset_job(
         result["outcome"] = "completed_with_failures"
     elif verified == "not_verifiable":
         result["warning"] = "no requested check applies to this dataset (status not_verifiable)"
+    if result.get("registration", {}).get("status") == "skipped":
+        # Registration was asked for and did not happen: not a clean success.
+        if result["outcome"] == "completed":
+            result["outcome"] = "completed_with_failures"
+        note = f"tables not registered: {result['registration']['reason']}"
+        result["warning"] = f"{result['warning']}; {note}" if result.get("warning") else note
     if result.get("verification", {}).get("warnings"):
         # Surfaced at the top so callers that read only outcome/exit codes still see them.
         result["warnings"] = list(result["verification"]["warnings"])
@@ -596,6 +611,14 @@ def _run_register(register, loaded, storage_options, options, result, event) -> 
     event("register", "started", provider=register["provider"], namespace=namespace)
     try:
         manifest = loaded if loaded is not None else _read_dataset_manifest(register["location"], storage_options)
+        if loaded is None and verification is not None:
+            # A verify-only section must have checked this dataset as what it is.
+            checked = (verification.get("benchmark_id"), verification.get("format"))
+            if checked != (manifest.benchmark_id, manifest.format):
+                raise DatasetJobError(
+                    f"'verify' checked {checked[0]} {checked[1]} data, but the dataset at register.location is "
+                    f"{manifest.benchmark_id} {manifest.format}; nothing was registered."
+                )
         registration = register_dataset(
             manifest,
             register["provider"],
