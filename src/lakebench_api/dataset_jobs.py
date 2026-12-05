@@ -17,6 +17,14 @@ Without ``datagen``, ``load`` names ``benchmark_id`` and ``source``. Engines are
 involved. The result (``lakebench.job_result/1``, ``kind: "dataset"``) carries the generated
 and loaded dataset manifests; each manifest is also written next to its data as
 ``_lakebench_manifest.json`` (``_``-prefixed, so loaders skip it).
+
+An optional ``register`` section registers the loaded tables in a catalog (ADR-0006): after the
+load (and after ``verify``, only if it passed), or alone for a dataset loaded earlier (then with
+``location`` and ``storage_options``)::
+
+    "register": {"provider": "glue", "namespace": {"database": "tpch_sf100"},
+                 "table_prefix": "", "if_exists": "fail", "create_namespace": true,
+                 "options": {"region": "us-east-1"}}
 """
 
 from __future__ import annotations
@@ -33,11 +41,23 @@ from lakebench.execution import CancellationToken, Event
 from .config_schema import ConfigError
 
 MANIFEST_FILE = "_lakebench_manifest.json"
-DATASET_KEYS = ("datagen", "load", "verify")
+DATASET_KEYS = ("datagen", "load", "verify", "register")
 _VERIFY_FIELDS = {"benchmark_id", "location", "format", "scale", "tables", "levels", "storage_options", "schema_policy"}
 #: With a load, verify reads the loaded tables; these come from the load and may not be set.
 _VERIFY_DERIVED = {"benchmark_id", "location", "format", "storage_options"}
 _DATAGEN_FIELDS = {"generator_id", "scale_factor", "output_format", "target", "options"}
+_REGISTER_FIELDS = {
+    "provider",
+    "namespace",
+    "table_prefix",
+    "if_exists",
+    "create_namespace",
+    "options",
+    "location",
+    "storage_options",
+}
+#: Verification statuses after which loaded tables are registered.
+_REGISTRABLE_VERIFICATION = ("passed", "passed_with_warnings")
 _LOAD_FIELDS = {
     "loader_id",
     "benchmark_id",
@@ -169,12 +189,15 @@ def validate_dataset_job(job: Mapping[str, Any]) -> None:
             _object(load.get(name), f"load.{name}")
         validate_loader_options(loader_id, _object(load.get("options"), "load.options"))
     verify = job.get("verify")
-    if datagen is None and load is None and verify is None:
-        raise DatasetJobError("A dataset job needs 'datagen', 'load', 'verify' or a combination.")
+    register = job.get("register")
+    if datagen is None and load is None and verify is None and register is None:
+        raise DatasetJobError("A dataset job needs 'datagen', 'load', 'verify', 'register' or a combination.")
     if verify is not None and datagen is not None and load is None:
         raise DatasetJobError("'verify' checks loaded tables (with 'load') or an existing location (alone).")
     if verify is not None:
         _validate_verify(_object(verify, "verify"), datagen, load)
+    if register is not None:
+        _validate_register(_object(register, "register"), datagen, load, verify)
     if not isinstance(job.get("cleanup_generated", False), bool):
         raise DatasetJobError("'cleanup_generated' must be true or false.")
     if job.get("cleanup_generated") and (datagen is None or load is None):
@@ -277,6 +300,82 @@ def _validate_verify(verify: Mapping[str, Any], datagen, load) -> None:
             raise DatasetJobError(f"'verify.tables' names unknown {benchmark_id} tables: {', '.join(unknown_tables)}.")
 
 
+def _validate_register(register: Mapping[str, Any], datagen, load, verify) -> None:
+    from lakebench.catalogs import _TABLE_PREFIX, IF_EXISTS, PROVIDERS, RegistrationError, glue
+
+    unknown = sorted(set(register) - _REGISTER_FIELDS)
+    if unknown:
+        raise DatasetJobError(f"Unknown register fields: {unknown}")
+    provider = register.get("provider")
+    if provider not in PROVIDERS:
+        raise DatasetJobError(f"'register.provider' must be one of: {', '.join(PROVIDERS)}.")
+    try:
+        glue.check_namespace(register.get("namespace"))
+        glue.check_options(_object(register.get("options"), "register.options"))
+    except RegistrationError as error:
+        raise DatasetJobError(f"register: {error}") from error
+    if register.get("if_exists", "fail") not in IF_EXISTS:
+        raise DatasetJobError(f"'register.if_exists' must be one of: {', '.join(IF_EXISTS)}.")
+    if not isinstance(register.get("create_namespace", True), bool):
+        raise DatasetJobError("'register.create_namespace' must be true or false.")
+    prefix = register.get("table_prefix", "")
+    if not isinstance(prefix, str) or not _TABLE_PREFIX.match(prefix):
+        raise DatasetJobError("'register.table_prefix' may contain only lower-case letters, digits and '_'.")
+    location = load.get("target") if load is not None else register.get("location")
+    if load is not None:
+        given = sorted({"location", "storage_options"} & set(register))
+        if given:
+            raise DatasetJobError(f"With 'load', 'register' registers the loaded tables; do not set {given}.")
+    else:
+        if datagen is not None:
+            raise DatasetJobError("'register' registers loaded tables: add 'load', or register an existing dataset.")
+        if not isinstance(register.get("location"), str) or not register["location"]:
+            raise DatasetJobError("Without 'load', 'register.location' must name the loaded dataset's folder.")
+        _object(register.get("storage_options"), "register.storage_options")
+    try:
+        glue.check_location(location)
+    except RegistrationError as error:
+        raise DatasetJobError(f"register: {error}") from error
+    if verify is not None:
+        # Registered tables must all have been verified.
+        checked = verify.get("tables")
+        if load is None:
+            if verify.get("location") != register.get("location"):
+                raise DatasetJobError("'verify.location' and 'register.location' must be the same dataset.")
+            if checked is not None:
+                raise DatasetJobError(
+                    "'register' registers every table of the dataset: 'verify.tables' must be omitted."
+                )
+            if verify.get("format", "parquet") not in ("delta", "iceberg"):
+                raise DatasetJobError(
+                    "With 'register', 'verify.format' must be the dataset's format (delta or iceberg)."
+                )
+        elif checked is not None:
+            registered = load.get("tables")
+            if registered is None:
+                from lakebench.dataset._resources import table_names
+
+                benchmark_id = (
+                    load.get("benchmark_id") or _generator_spec((datagen or {}).get("generator_id")).benchmark_id
+                )
+                registered = table_names(benchmark_id)
+            unverified = sorted(set(registered) - set(checked))
+            if unverified:
+                raise DatasetJobError(
+                    "'register' would register tables 'verify' does not check: " + ", ".join(unverified) + "."
+                )
+
+
+def _read_dataset_manifest(location: str, storage_options: Optional[Mapping[str, Any]]):
+    """The ``_lakebench_manifest.json`` of a dataset folder (local or S3)."""
+    from lakebench.dataset.manifest import DatasetManifest
+    from lakebench.loaders import storage
+
+    fs, root = storage.filesystem(location, storage_options)
+    with fs.open_input_stream(f"{root.rstrip('/')}/{MANIFEST_FILE}") as handle:
+        return DatasetManifest.from_json(handle.read().decode("utf-8"))
+
+
 def _loader_format(loader_id: Any) -> str:
     from .loaders import LOADERS
 
@@ -338,6 +437,13 @@ def run_dataset_job(
     verify = job.get("verify")
     if verify is not None:
         verify_storage = target_storage if load is not None else resolve(verify.get("storage_options") or {}) or None
+    register = job.get("register")
+    register_storage = register_options = None
+    if register is not None:
+        register_storage = (
+            target_storage if load is not None else resolve(register.get("storage_options") or {}) or None
+        )
+        register_options = resolve(register.get("options") or {}) or None
     if job.get("cleanup_generated"):
         from lakebench.loaders import storage
 
@@ -381,6 +487,7 @@ def run_dataset_job(
         return cancellation is not None and cancellation.cancelled
 
     generated = None
+    loaded = None
     stage = None
     try:
         if datagen is not None:
@@ -440,7 +547,7 @@ def run_dataset_job(
             # The data was loaded and committed: report the leftover files, not a failed job.
             result["cleanup_error"] = f"{type(error).__name__}: {error}"
             event("cleanup", "failed", error=result["cleanup_error"])
-    if datagen is None and load is None:
+    if datagen is None and load is None and register is None:
         result["kind"] = "dataset_check"
     if verify is not None and not cancelled():
         from .verification import verify_dataset
@@ -464,6 +571,10 @@ def run_dataset_job(
             return result
         result["verification"] = verification
         event("verify", "completed", verification_status=verification["status"])
+    if register is not None and not cancelled():
+        failure = _run_register(register, loaded, register_storage, register_options, result, event)
+        if failure is not None:
+            return failure
     result["outcome"] = "cancelled" if cancelled() else "completed"
     verified = result.get("verification", {}).get("status")
     if result["outcome"] == "completed" and verified in ("failed", "error"):
@@ -471,6 +582,12 @@ def run_dataset_job(
         result["outcome"] = "completed_with_failures"
     elif verified == "not_verifiable":
         result["warning"] = "no requested check applies to this dataset (status not_verifiable)"
+    if result.get("registration", {}).get("status") == "skipped":
+        # Registration was asked for and did not happen: not a clean success.
+        if result["outcome"] == "completed":
+            result["outcome"] = "completed_with_failures"
+        note = f"tables not registered: {result['registration']['reason']}"
+        result["warning"] = f"{result['warning']}; {note}" if result.get("warning") else note
     if result.get("verification", {}).get("warnings"):
         # Surfaced at the top so callers that read only outcome/exit codes still see them.
         result["warnings"] = list(result["verification"]["warnings"])
@@ -478,6 +595,63 @@ def run_dataset_job(
     if cancelled():
         result["cancel_reason"] = cancellation.reason
     return result
+
+
+def _run_register(register, loaded, storage_options, options, result, event) -> Optional[Dict[str, Any]]:
+    """Registers the dataset; returns the failed result, or None to continue."""
+    from lakebench.catalogs import register_dataset
+
+    verification = result.get("verification")
+    if verification is not None and verification.get("status") not in _REGISTRABLE_VERIFICATION:
+        reason = f"verification status is {verification.get('status')!r}; only verified tables are registered"
+        result["registration"] = {"status": "skipped", "reason": reason}
+        event("register", "skipped", reason=reason)
+        return None
+    namespace = dict(register["namespace"])
+    event("register", "started", provider=register["provider"], namespace=namespace)
+    try:
+        manifest = loaded if loaded is not None else _read_dataset_manifest(register["location"], storage_options)
+        if loaded is None and verification is not None:
+            # A verify-only section must have checked this dataset as what it is.
+            checked = (verification.get("benchmark_id"), verification.get("format"))
+            if checked != (manifest.benchmark_id, manifest.format):
+                raise DatasetJobError(
+                    f"'verify' checked {checked[0]} {checked[1]} data, but the dataset at register.location is "
+                    f"{manifest.benchmark_id} {manifest.format}; nothing was registered."
+                )
+        registration = register_dataset(
+            manifest,
+            register["provider"],
+            namespace,
+            table_prefix=register.get("table_prefix", ""),
+            if_exists=register.get("if_exists", "fail"),
+            create_namespace=register.get("create_namespace", True),
+            storage_options=storage_options,
+            options=options,
+        )
+    except Exception as error:
+        result["outcome"] = "failed"
+        result["failed_stage"] = "register"
+        result["error"] = f"{type(error).__name__}: {error}"
+        event("register", "failed", error=result["error"])
+        return result
+    result["registration"] = registration.to_dict()
+    if registration.status == "failed":
+        failed = [table for table in registration.tables if table.status == "failed"]
+        result["outcome"] = "failed"
+        result["failed_stage"] = "register"
+        result["error"] = f"{len(failed)} of {len(registration.tables)} table(s) not registered: " + "; ".join(
+            f"{table.catalog_name}: {table.error}" for table in failed
+        )
+        event("register", "failed", error=result["error"])
+        return result
+    event(
+        "register",
+        "completed",
+        tables=len(registration.tables),
+        statuses={table.catalog_name: table.status for table in registration.tables},
+    )
+    return None
 
 
 def _existing_manifest(source: str, storage_options, read_manifest):

@@ -24,7 +24,7 @@ env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/lakebench-runner
   ENGINE_EXTRAS: "duckdb datafusion e6data databricks_sql_warehouse snowflake trino clickhouse"
   # Extras of the dataset image (generate + load as Delta or Iceberg): one image for both.
-  DATASET_EXTRAS: "delta iceberg"
+  DATASET_EXTRAS: "delta iceberg glue"
 
 jobs:
   verify:
