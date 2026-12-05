@@ -22,14 +22,23 @@ can read from a catalog, not what the loader can write into one.
    configuring catalog servers, IAM, Lake Formation grants, and each engine's own catalog
    connection stay outside LakeBench.
 2. **Engine-independent library code**: a new `lakebench.catalogs` package with
-   `register_dataset(manifest, provider, namespace, if_exists, options)`, one module per
+   `register_dataset(manifest, provider, namespace, *, table_prefix="", if_exists="fail",
+   create_namespace=True, storage_options=None, options=None)`, one module per
    provider (`glue`, `unity_oss`). Input is the loader's `lakebench.dataset/1` manifest
    (table locations; for Iceberg, `iceberg_metadata_locations`), so a dataset loaded earlier
    can be registered later. One result per table: catalog name, format, location, metadata
-   location (Iceberg), status `created | skipped | replaced`.
-3. **Dataset jobs get an optional `register` section**, run after `load` and `verify` (only
-   when verification passed), or alone on an existing dataset (its manifest is read from
-   `_lakebench_manifest.json`):
+   location (Iceberg), status `created | skipped | replaced | failed` (with the error).
+   A failing table does not stop the others; the job fails if any table failed. Entries
+   already created are kept (no rollback), so a rerun with `if_exists: skip` completes a
+   partly registered dataset.
+3. **Dataset jobs get an optional `register` section.** With `load`, it runs after the load
+   (and after `verify` when present). With `verify`, it runs only if verification passed
+   (`passed` or `passed_with_warnings`), and `verify.tables` must cover every table being
+   registered (checked when the job is validated). Without `verify`, it runs straight after the
+   load, which has already checked row counts. Alone, it registers an existing dataset: it then
+   takes `location` (the loaded dataset's folder, whose `_lakebench_manifest.json` is read) and
+   `storage_options` (S3 credentials, `{"$env": ...}` allowed), like a verify-only job; with
+   `load` both come from the load and may not be set.
 
    ```json
    "register": {"provider": "glue",
@@ -45,7 +54,9 @@ can read from a catalog, not what the loader can write into one.
 4. **Defaults** (agreed): the database (Glue) or catalog and schema (Unity) are always named
    explicitly; `if_exists` defaults to `fail` (also `skip`, `replace`); missing namespaces are
    created (`create_namespace: true`).
-5. **`replace` is delete-then-register** of the catalog entry only. pyiceberg's Glue
+5. **`replace` is delete-then-register** of the catalog entry only. The old definition is read
+   first (Glue `GetTable`, Unity `GET /tables`); if registering the new entry fails, the old
+   one is restored and the table is reported `failed`. pyiceberg's Glue
    `register_table(..., overwrite=True)` raises `NotImplementedError` (pyiceberg 0.12, checked
    in source) and Unity Catalog OSS cannot change a table's `storage_location`. Readers see no
    table for the moment between the two calls.
@@ -53,13 +64,15 @@ can read from a catalog, not what the loader can write into one.
 
    | | AWS Glue | Unity Catalog OSS (0.7.0) |
    |---|---|---|
-   | Iceberg | pyiceberg `GlueCatalog.register_table(id, metadata_location)`: `EXTERNAL_TABLE` with `table_type=ICEBERG`, `metadata_location` (needs `boto3`) | Unity Catalog's Iceberg REST catalog (IRC) at `/api/2.1/unity-catalog/iceberg`, via pyiceberg `RestCatalog.register_table` |
+   | Iceberg | pyiceberg `GlueCatalog.register_table(id, metadata_location)`: `EXTERNAL_TABLE` with `table_type=ICEBERG`, `metadata_location` (needs `boto3`); pyiceberg reads each table's `metadata.json` from S3 to do this | Unity Catalog's Iceberg REST catalog (IRC) at `/api/2.1/unity-catalog/iceberg`, via pyiceberg `RestCatalog.register_table`. **Unconfirmed**: the 0.7.0 release notes describe the IRC as read/write with a register endpoint, but this is unproven; if the container refuses it, fall back to the tables API with `data_source_format=ICEBERG` if accepted, else Delta only on Unity |
    | Delta | `boto3` `glue.create_table`: `EXTERNAL_TABLE` at the S3 location, `Parameters` `table_type=DELTA`, `spark.sql.sources.provider=delta`, `EXTERNAL=TRUE`, columns from the Delta schema | `POST /api/2.1/unity-catalog/tables`: `table_type=EXTERNAL`, `data_source_format=DELTA`, `storage_location=s3://...`, `columns` required (the server does not read the Delta log) |
 
    Column types come from the Delta schema: Hive types for Glue, `type_name`/`type_text`/
    `type_json` for Unity Catalog, built on `lakebench/dataset/_types.py`.
-7. **Every engine LakeBench supports must read Glue-registered tables; Unity Catalog OSS
-   later.** What each engine can read through Glue (vendor docs, 2026-12-05; "verify" = not
+7. **Every service engine must read Glue-registered tables; Unity Catalog OSS later.** These
+   are the engines the benchmarking service runs (the seven initial engines plus Trino);
+   LakeBench's other adapters (Spark, Databricks Spark, Polars, Daft, Sail, Fabric) are out of
+   scope. What each engine can read through Glue (vendor docs, 2026-12-05; "verify" = not
    confirmed by the docs read, to be proven by qualification runs):
 
    | Engine | Iceberg via Glue | Delta via Glue | Engine-side setup (outside LakeBench) | LakeBench work |
@@ -80,14 +93,16 @@ can read from a catalog, not what the loader can write into one.
 8. **Descriptors**: each provider gets a registration capability (formats, operations, effect
    `persistent`, evidence state), and engines gain `glue` catalog-support entries as their
    reads are qualified; `describe catalog` exposes both.
-9. **Dependencies**: a `glue` extra (`boto3`, `pyiceberg[glue]`); Unity Catalog needs no new
+9. **Dependencies**: a `glue` extra (`boto3`, `pyiceberg[glue]`) and `moto` as a test
+   dependency; Unity Catalog needs no new
    SDK (REST, and pyiceberg's REST client is already installed). Both go into the dataset
    image.
 
 ## Test plan
 
 - **Glue without AWS**: moto (in-process AWS mock) for databases, tables, Delta and Iceberg
-  registration, `if_exists` modes; runs in CI (skipped without `boto3`).
+  registration, `if_exists` modes, partial failure and replace rollback; runs in CI (skipped
+  unless both `boto3` and `moto` are installed).
 - **Glue live** (agreed): AWS profile `eks-perf-dev`; Glue databases prefixed `deepak-test-`;
   data under `s3://e6-benchmark-service/data/` (test datasets under `.../data/deepak-test/`).
   Load TPC-H SF1 as Delta and as Iceberg, register both, read back with Athena and then each
@@ -114,10 +129,13 @@ wiring — No.
 
 - Delta entries in Glue have no single standard; Athena, Spark on EMR and Trino each expect
   slightly different shapes. The Databricks-style entry is the target, proven per engine.
-- Lake Formation may need grants beyond `glue:GetDatabase`, `CreateDatabase`, `GetTable`,
-  `CreateTable`, `DeleteTable`.
-- Hyphenated Glue database names (`deepak-test-...`) need quoting in SQL on some engines
-  (Spark/Hive, Trino, ClickHouse backticks); the live tests will show where.
+- Permissions: `glue:GetDatabase`, `CreateDatabase`, `GetTable`, `CreateTable`, `DeleteTable`,
+  plus `s3:GetObject` on the dataset prefix (Iceberg registration and register-only jobs read
+  metadata and the manifest). Lake Formation may need grants beyond these.
+- Hyphenated Glue database names (`deepak-test-...`, the prefix the user chose) need quoting in
+  SQL on some engines (Athena, Spark/Hive, Trino, ClickHouse backticks) and Athena documents
+  only lowercase letters, digits and underscores. If an engine cannot read them even when
+  quoted, test databases switch to `deepak_test_` with the user's agreement.
 - Unity Catalog OSS 0.7.0, not confirmed from its docs: whether its tables API accepts
   `ICEBERG` (IRC is used instead), the IRC register request body, and whether an S3 table
   needs an external location before registration. To confirm against the container.
