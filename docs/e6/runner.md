@@ -65,7 +65,7 @@ custom `lakebench.query_set/1` set on the job's engine, rendered like built-in q
 
 ## Dataset jobs (generate and load, no engine)
 
-A job with `datagen` and/or `load` sections instead of `engine`/`workload` prepares data
+A job with `datagen`, `load`, `verify` and/or `register` sections instead of `engine`/`workload` prepares data
 (ADR-0004). It runs in the **dataset image** (`…-dataset`: LakeBench, the API layer, the
 bundled `tpcgen-cli` on linux/amd64, and the loader extras), which needs no engine SDK.
 
@@ -91,6 +91,10 @@ bundled `tpcgen-cli` on linux/amd64, and the loader extras), which needs no engi
   (validated against `describe loaders`), `storage_options` / `source_storage_options`
   (values may be `{"$env": ...}`; resolved values are secrets and scrubbed), `tables`,
   `scale`, `check_row_counts`. Without `datagen`, also `benchmark_id` and `source`.
+  On slow links to S3, large Delta uploads can time out (`Generic S3 error ... error sending
+  request` after retries); a longer delta-rs request timeout fixes it, e.g.
+  `"storage_options": {..., "timeout": "600s"}`. Tables already written are committed, so rerun
+  with `"options": {"mode": "overwrite"}`.
 - `cleanup_generated`: delete `datagen.target` after a successful load. The folder must be new
   or empty (checked before generating). A cleanup error is reported as `cleanup_error`; the
   job still completes, since the data was loaded.
@@ -128,6 +132,47 @@ A `verify` section checks a dataset at a location, alone or after a load:
   `kind: "dataset_check"` for a verify-only job. A dataset that does not verify gives
   `outcome: "completed_with_failures"` (exit 1); events are `preparation_progress` with phase
   `verify`. The same checks are available as `lakebench_api.verify_dataset(...)`.
+
+### Register (catalog entries, no engine)
+
+A `register` section registers loaded Delta or Iceberg tables in a catalog (ADR-0006), so
+engines read them by name. AWS Glue today; Unity Catalog OSS later.
+
+```json
+{"schema": "lakebench.job/1",
+ "load": {"loader_id": "pyiceberg", "benchmark_id": "tpch", "source": "/work/raw",
+          "target": "s3://bucket/tpch_sf1_iceberg", "storage_options": {"aws_region": "us-east-1"}},
+ "verify": {},
+ "register": {"provider": "glue", "namespace": {"database": "tpch_sf1"},
+              "table_prefix": "", "if_exists": "fail", "create_namespace": true,
+              "options": {"region": "us-east-1"}}}
+```
+
+- With `load`: runs after the load, and after `verify` when present, only if it passed
+  (`passed` or `passed_with_warnings`; otherwise `registration.status` is `skipped`).
+  `verify.tables`, when set, must cover every loaded table.
+- Alone (a dataset loaded earlier): `location` (the loaded dataset's folder; its
+  `_lakebench_manifest.json` is read) and `storage_options`. With a verify-only section, both
+  must name the same location and `verify.tables` must be omitted.
+- `namespace`: `{"database": ...}` for Glue (lower case, created when missing unless
+  `create_namespace` is false). `table_prefix`: lower-case letters, digits, `_`.
+  `if_exists`: `fail` (default), `skip` or `replace` (the catalog entry only: it is deleted
+  and registered again, and restored if registering fails; data is never touched).
+- Glue `options`: `region` (default: the storage options' region, then `AWS_REGION`),
+  `catalog_id`, `endpoint_url`, `profile`, `aws_access_key_id`, `aws_secret_access_key`,
+  `aws_session_token` (values may be `{"$env": ...}`; scrubbed). Without credentials the AWS
+  default chain applies. Needs `glue:GetDatabase`, `CreateDatabase`, `GetTable`, `CreateTable`,
+  `DeleteTable`, and `s3:GetObject` on the dataset (Delta schema, Iceberg metadata, manifest).
+- Delta tables become `EXTERNAL_TABLE` entries at the table location with
+  `table_type=DELTA`, `spark.sql.sources.provider=delta` and columns from the Delta log;
+  Iceberg tables are registered by the metadata file the load published
+  (`table_type=ICEBERG`, `metadata_location`).
+- The result carries `registration` (`provider`, `namespace`, `status`, one entry per table
+  with `catalog_name`, `location`, `metadata_location` and `status`
+  `created | skipped | replaced | failed`). Every table is attempted; if any fails the job is
+  `failed` with `failed_stage: "register"` (exit 2), entries already created are kept, and a
+  rerun with `if_exists: "skip"` completes the dataset. Events: phase `register`.
+- In Python: `lakebench.catalogs.register_dataset(manifest, "glue", {"database": ...}, ...)`.
 
 ## Images
 

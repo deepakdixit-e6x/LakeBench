@@ -212,6 +212,37 @@ def engine_native_support(
 
 
 @dataclass(frozen=True)
+class DatasetRegistration(_Serializable):
+    """LakeBench registering loaded datasets in this catalog (ADR-0006), independent of engines."""
+
+    #: Dataset formats that can be registered.
+    formats: tuple[str, ...]
+    #: Accepted ``if_exists`` behaviours.
+    if_exists: tuple[str, ...]
+    #: Namespace fields a registration names (e.g. ``("database",)`` for Glue).
+    namespace_fields: tuple[str, ...]
+    state: EvidenceState
+    evidence: tuple[CatalogEvidence, ...] = ()
+    #: Registered entries outlive the job.
+    scope: EffectScope = "persistent"
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        if self.state not in EVIDENCE_STATES or self.state == "unimplemented":
+            raise ValueError(f"Registration state must be an implemented evidence state, got {self.state!r}.")
+        if state_rank(self.state) > state_rank("rendered") and not self.evidence:
+            raise ValueError(f"Registration state {self.state!r} needs evidence.")
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DatasetRegistration:
+        values = _known(cls, data)
+        for name in ("formats", "if_exists", "namespace_fields"):
+            values[name] = tuple(values.get(name, ()))
+        values["evidence"] = tuple(CatalogEvidence.from_dict(item) for item in values.get("evidence", ()))
+        return cls(**values)
+
+
+@dataclass(frozen=True)
 class CatalogProvider:
     """A provider known to this LakeBench version (static metadata)."""
 
@@ -222,6 +253,34 @@ class CatalogProvider:
     description: str
     #: Providers or concepts this one must not be confused with.
     distinct_from: tuple[str, ...] = ()
+    #: LakeBench can register loaded datasets here (None: it cannot).
+    registration: DatasetRegistration | None = None
+
+
+#: Glue registration (lakebench.catalogs.glue); see ADR-0006.
+GLUE_REGISTRATION = DatasetRegistration(
+    formats=("delta", "iceberg"),
+    if_exists=("fail", "skip", "replace"),
+    namespace_fields=("database",),
+    state="live_qualified",
+    evidence=(
+        CatalogEvidence(
+            date="2026-12-05",
+            environment="AWS Glue Data Catalog (us-east-1); read back with Athena engine version 3",
+            notes=(
+                "TPC-H SF1 loaded to S3 as Delta (delta_rs) and Iceberg (pyiceberg), verified, and registered by "
+                "a dataset job (8 tables each). Athena read both: lineitem count 6001215, a Q1-style aggregate "
+                "and a customer/nation join. Also covered by moto tests (tests/test_catalog_registration.py)."
+            ),
+            engine_visible_schema_observed=True,
+        ),
+    ),
+    notes=(
+        "Delta: EXTERNAL_TABLE with table_type=DELTA and spark.sql.sources.provider=delta, columns from the "
+        "Delta log. Iceberg: registered by metadata location through pyiceberg's Glue catalog. Needs the "
+        "`glue` extra (and `delta` for Delta tables)."
+    ),
+)
 
 
 KNOWN_PROVIDERS: tuple[CatalogProvider, ...] = (
@@ -282,7 +341,9 @@ KNOWN_PROVIDERS: tuple[CatalogProvider, ...] = (
         "AWS Glue Data Catalog",
         "catalog_service",
         "aws_glue_api",
-        "AWS Glue Data Catalog. No adapter implements it.",
+        "AWS Glue Data Catalog. LakeBench registers loaded datasets in it (dataset job `register`); "
+        "no engine adapter reads through it yet.",
+        registration=GLUE_REGISTRATION,
     ),
 )
 
@@ -310,6 +371,8 @@ class CatalogDescriptor(_Serializable):
     #: Registered engines that declare support (any state), sorted by engine ID. Empty: no adapter.
     engines: tuple[CatalogEngineBinding, ...]
     descriptor_version: int = DESCRIPTOR_VERSION
+    #: LakeBench registering loaded datasets in this catalog; None when it cannot.
+    registration: DatasetRegistration | None = None
 
     @property
     def implemented(self) -> bool:
@@ -328,6 +391,8 @@ class CatalogDescriptor(_Serializable):
         values = _known(cls, data)
         values["distinct_from"] = tuple(values.get("distinct_from", ()))
         values["engines"] = tuple(CatalogEngineBinding.from_dict(item) for item in values.get("engines", ()))
+        if values.get("registration") is not None:
+            values["registration"] = DatasetRegistration.from_dict(values["registration"])
         return cls(**values)
 
 
@@ -364,6 +429,7 @@ def describe_catalog_providers(
             description=provider.description,
             distinct_from=provider.distinct_from,
             engines=tuple(bindings[provider_id]),
+            registration=provider.registration,
         )
         for provider_id, provider in sorted(providers.items())
     ]
@@ -379,6 +445,7 @@ __all__ = [
     "CatalogEvidence",
     "CatalogOperation",
     "CatalogProvider",
+    "DatasetRegistration",
     "EngineCatalogSupport",
     "auth_families",
     "catalog_operations",
