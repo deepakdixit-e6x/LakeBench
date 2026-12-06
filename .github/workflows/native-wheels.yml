@@ -2,7 +2,9 @@ name: Native LakeBench wheels
 
 # Restages the bundled tpcgen-cli from the upstream PyPI wheels (scripts/stage_tpcgen_binary.py),
 # checks it matches the committed native/tpcgen binary, then builds and smoke-tests LakeBench's
-# platform wheel on that platform's own runner.
+# platform wheel on that platform's own runner. macOS arm64 is not in the matrix: this
+# repository has no macOS runners ("configuration 'macos-14-arm64-us-default' is not
+# supported"); the release builds that wheel on Linux with LAKEBENCH_TPCGEN_BINARY/_WHEEL_TAG.
 
 on:
   workflow_dispatch:
@@ -27,9 +29,6 @@ jobs:
           - platform: linux-aarch64
             runner: ubuntu-24.04-arm
             pip_platform: manylinux2014_aarch64
-          - platform: macos-arm64
-            runner: macos-14
-            pip_platform: macosx_11_0_arm64
           - platform: windows-x86_64
             runner: windows-latest
             pip_platform: win_amd64
