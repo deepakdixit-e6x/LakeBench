@@ -6,7 +6,7 @@ engine sessions unless a function says so; `inspect_engine_tables` only issues
 read-only ``SELECT`` statements.
 """
 
-from ._resources import canonical_schema_hash, expected_row_counts
+from ._resources import alternative_row_counts, canonical_schema_hash, expected_row_counts
 from .checks import (
     COMPLETENESS,
     CONTENT,
@@ -84,6 +84,7 @@ __all__ = [
     "check_row_counts",
     "check_schema",
     "describe_checks",
+    "alternative_row_counts",
     "expected_row_counts",
     "inspect_engine_tables",
     "manifest_from_dbolympics_generation",

@@ -187,8 +187,6 @@ def expected_row_counts(benchmark_id: str, scale: Optional[float]) -> Dict[str, 
         if scale is not None and scale > 0 and scale in model.DEFINED_SCALE_FACTORS:
             for table in list(model.ROW_COUNT_SCALING) + ["inventory"]:
                 counts[table] = model._expected_row_count(table, scale)
-            # Valid generators disagree on reason (model.REASON_ROWS_BY_GENERATOR): not checked.
-            counts["reason"] = None
     elif benchmark_id == "clickbench":
         counts["hits"] = CLICKBENCH_HITS_ROWS
     else:
@@ -197,3 +195,22 @@ def expected_row_counts(benchmark_id: str, scale: Optional[float]) -> Dict[str, 
             if "rows" in table:
                 counts[table["name"]] = len(table["rows"])
     return counts
+
+
+def alternative_row_counts(benchmark_id: str, scale: Optional[float]) -> Dict[str, Tuple[int, ...]]:
+    """Other valid exact row counts, for tables where valid generators disagree at ``scale``.
+
+    `expected_row_counts` gives LakeBench's own generator's count; checks also accept these.
+    TPC-DS ``reason``: tpcgen-cli ``--compat c`` writes 75 rows at every scale, while DuckDB's
+    dsdgen (and ``--compat trino``) scales it (35 at SF1).
+    """
+    if benchmark_id != "tpcds" or scale is None or scale <= 0:
+        return {}
+    from lakebench.datagen._tpcds_rs import _TPCDSRsDataGenerator as model
+
+    if scale not in model.DEFINED_SCALE_FACTORS:
+        return {}
+    index = model.DEFINED_SCALE_FACTORS.index(scale)
+    expected = model._expected_row_count("reason", scale)
+    others = sorted({series[index] for series in model.REASON_ROWS_BY_GENERATOR.values()} - {expected})
+    return {"reason": tuple(others)} if others else {}

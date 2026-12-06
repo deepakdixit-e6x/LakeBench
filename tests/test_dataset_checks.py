@@ -551,3 +551,16 @@ def test_clickbench_manifest_without_a_target_folder_raises_value_error():
 
     with pytest.raises(ValueError, match="target_mount_folder_uri"):
         ClickBenchDataGenerator().dataset_manifest()
+
+
+@pytest.mark.parametrize(("rows", "status"), [(75, "passed"), (35, "passed"), (10, "failed")])
+def test_tpcds_reason_accepts_either_generators_count(tmp_path, rows, status):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    folder = tmp_path / "reason"
+    folder.mkdir()
+    pq.write_table(pa.table({"r_reason_sk": list(range(rows))}), folder / "reason.parquet")
+    result = check_row_counts("tpcds", str(tmp_path), 1, tables=["reason"])
+    table = result.table("reason")
+    assert table.status == status
+    assert table.details["expected"] == 75 and table.details["alternatives"] == [35]

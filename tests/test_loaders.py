@@ -358,3 +358,19 @@ def test_tpcds_reason_loads_with_either_generators_row_count(tmp_path, rows):
     _write(tmp_path / "raw" / "reason" / "reason.parquet", reason)
     load_dataset("tpcds", str(tmp_path / "raw"), str(tmp_path / "delta"), tables=["reason"], scale=1)
     assert _read_delta(tmp_path / "delta" / "reason").num_rows == rows
+
+
+def test_tpcds_reason_with_another_count_fails(tmp_path):
+    from lakebench.loaders import LoadError, load_dataset
+
+    rows = 10
+    reason = pa.table(
+        {
+            "r_reason_sk": pa.array(range(1, rows + 1), pa.int32()),
+            "r_reason_id": pa.array([f"R{i}" for i in range(rows)], pa.string()),
+            "r_reason_desc": pa.array(["d"] * rows, pa.string()),
+        }
+    )
+    _write(tmp_path / "raw" / "reason" / "reason.parquet", reason)
+    with pytest.raises(LoadError, match="read 10 rows, expected 75 or 35"):
+        load_dataset("tpcds", str(tmp_path / "raw"), str(tmp_path / "delta"), tables=["reason"], scale=1)

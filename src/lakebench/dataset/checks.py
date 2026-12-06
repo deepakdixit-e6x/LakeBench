@@ -31,7 +31,13 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from ..datagen.dbolympics import PERIODS as _DBOLYMPICS_PERIODS
 from . import _types
-from ._resources import check_benchmark_id, expected_row_counts, expected_schema, table_names
+from ._resources import (
+    alternative_row_counts,
+    check_benchmark_id,
+    expected_row_counts,
+    expected_schema,
+    table_names,
+)
 
 COMPLETENESS = "completeness"
 SCHEMA = "schema"
@@ -817,13 +823,22 @@ def _count_lines(where: _TableLocation, path: str) -> int:
     return count
 
 
-def _row_count_result(table: str, expected: Optional[int], observed: int, extra: Mapping[str, Any]) -> TableResult:
+def _row_count_result(
+    table: str,
+    expected: Optional[int],
+    observed: int,
+    extra: Mapping[str, Any],
+    alternatives: Sequence[int] = (),
+) -> TableResult:
     info = dict(extra, observed=observed)
     if expected is None:
         info["reason"] = "the benchmark defines no exact row count for this table at the stated scale"
         return TableResult(table, NOT_APPLICABLE, info)
     info["expected"] = expected
-    if observed != expected:
+    if alternatives:
+        # Valid generators disagree on this table's count (`alternative_row_counts`).
+        info["alternatives"] = list(alternatives)
+    if observed != expected and observed not in alternatives:
         info["reason"] = "row count differs from the count defined for the stated scale"
         return TableResult(table, FAILED, info)
     return TableResult(table, PASSED, info)
@@ -866,6 +881,7 @@ def check_row_counts(
         return _whole_check("files.row_count", ROW_COUNT, FILES, method, names, NOT_APPLICABLE, reason, **details)
     wheres = _table_locations(location, names, table_locations, storage_options)
     expected_counts = expected_row_counts(benchmark_id, scale)
+    alternative_counts = alternative_row_counts(benchmark_id, scale)
     results = []
     for table in names:
         where = wheres[table]
@@ -883,7 +899,9 @@ def check_row_counts(
                 results.append(TableResult(table, ERROR, {"reason": _error_text(exc), "location": where.display}))
                 continue
             extra = dict(handle["version"], count_source=source)
-            results.append(_row_count_result(table, expected_counts.get(table), observed, extra))
+            results.append(
+                _row_count_result(table, expected_counts.get(table), observed, extra, alternative_counts.get(table, ()))
+            )
             continue
         files, failure = _files_or_failure(benchmark_id, table, where, format)
         if failure is not None:
@@ -897,7 +915,15 @@ def check_row_counts(
         except Exception as exc:
             results.append(TableResult(table, ERROR, {"reason": _error_text(exc)}))
             continue
-        results.append(_row_count_result(table, expected_counts.get(table), observed, {"files": len(files)}))
+        results.append(
+            _row_count_result(
+                table,
+                expected_counts.get(table),
+                observed,
+                {"files": len(files)},
+                alternative_counts.get(table, ()),
+            )
+        )
     return _result("files.row_count", ROW_COUNT, FILES, method, results, details)
 
 
@@ -1271,6 +1297,7 @@ def inspect_engine_tables(
 
     if row_counts:
         expected_counts = expected_row_counts(benchmark_id, scale)
+        alternative_counts = alternative_row_counts(benchmark_id, scale)
         count_results = []
         for table in names:
             observed = counts[table]
@@ -1288,7 +1315,13 @@ def inspect_engine_tables(
                 )
                 continue
             count_results.append(
-                _row_count_result(table, expected_counts.get(table), observed, {"sql": count_sql[table]})
+                _row_count_result(
+                    table,
+                    expected_counts.get(table),
+                    observed,
+                    {"sql": count_sql[table]},
+                    alternative_counts.get(table, ()),
+                )
             )
         results.append(
             _result(

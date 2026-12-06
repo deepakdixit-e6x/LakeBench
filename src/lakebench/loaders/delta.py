@@ -101,19 +101,16 @@ class DeltaLoader:
         stats = TransformStats()
         counted = {"rows": 0}
         failure: Dict[str, str] = {}
-        expected = source.expected_rows if check_row_counts else None
 
         def counting():
             for batch in source.batches(self.batch_rows, stats):
                 counted["rows"] += batch.num_rows
                 yield batch
-            if expected is not None and counted["rows"] != expected:
+            error = source.row_count_error(counted["rows"]) if check_row_counts else None
+            if error:
                 # Raised inside the stream, so delta-rs aborts before committing anything.
-                failure["message"] = (
-                    f"Table {source.name}: read {counted['rows']} rows, expected {expected} for the stated "
-                    "scale. Nothing was committed; the dataset is incomplete or the scale is wrong."
-                )
-                raise LoadError(failure["message"])
+                failure["message"] = error
+                raise LoadError(error)
 
         reader = pa.RecordBatchReader.from_batches(source.target_schema, counting())
         partition_by = list(self.partition_by.get(source.name) or [])

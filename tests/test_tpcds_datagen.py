@@ -589,9 +589,9 @@ def test_shared_cli_runner_accepts_future_tpch_command(monkeypatch, fake_executa
     )
 
 
-# Row counts measured from the pinned tpcgen-cli (`tpcds dat`) output at every defined scale
-# (SF300 and up: the small tables only); the reason table
-# grows with scale, so a static 75 failed every load at SF1 ("read 35 rows, expected 75").
+# Row counts of `tpcgen-cli tpcds dat --compat c` (what LakeBench runs) at every defined scale
+# (SF300 and up: the small tables only), measured with the pinned build and 4.0.0. reason is
+# covered separately: valid generators disagree on it (test below).
 _MEASURED_DIMENSION_ROWS = {
     1: {"call_center": 6, "catalog_page": 11718, "customer": 100000, "customer_address": 50000,
         "customer_demographics": 1920800, "date_dim": 73049, "household_demographics": 7200,
@@ -628,5 +628,13 @@ def test_reason_rows_follow_the_generator_mode():
     # This generator runs tpcgen-cli --compat c: 75 reason rows at every scale (measured SF0.1-100000).
     assert model.COMMAND_ARGUMENTS == ("--compat", "c")
     assert {model._expected_row_count("reason", sf) for sf in (0.1, 1, 2, 10, 100, 100000)} == {75}
-    # DuckDB's dsdgen gives 35 at SF1, so data checks leave reason undefined at every scale.
-    assert all(expected_row_counts("tpcds", sf)["reason"] is None for sf in model.DEFINED_SCALE_FACTORS[1:])
+    assert model.REASON_ROWS_BY_GENERATOR["tpcgen-cli --compat c"] == model.ROW_COUNT_SCALING["reason"][1]
+    # DuckDB's dsdgen scales reason (35 at SF1 ... 75 at SF100000): checks accept it as an alternative.
+    from lakebench.dataset import alternative_row_counts
+
+    dsdgen = (35, 45, 55, 60, 65, 67, 70, 72)
+    for scale, rows in zip(model.DEFINED_SCALE_FACTORS[1:], dsdgen):
+        assert expected_row_counts("tpcds", scale)["reason"] == 75
+        assert alternative_row_counts("tpcds", scale) == {"reason": (rows,)}
+    assert alternative_row_counts("tpcds", 100000) == {}  # both write 75
+    assert alternative_row_counts("tpcds", 2) == {} and alternative_row_counts("tpch", 1) == {}

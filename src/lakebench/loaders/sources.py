@@ -47,7 +47,19 @@ class TableSource:
     #: Human-readable description of ``transform`` (recorded in the manifest).
     transform_description: Tuple[str, ...] = ()
     expected_rows: Optional[int] = None
+    #: Other valid row counts (`lakebench.dataset.alternative_row_counts`), accepted like ``expected_rows``.
+    alternative_rows: Tuple[int, ...] = ()
     periods: Tuple[str, ...] = ()
+
+    def row_count_error(self, rows: int) -> Optional[str]:
+        """Why ``rows`` read is not a valid count for this table (None when it is or none is defined)."""
+        if self.expected_rows is None or rows == self.expected_rows or rows in self.alternative_rows:
+            return None
+        expected = " or ".join(str(count) for count in (self.expected_rows, *self.alternative_rows))
+        return (
+            f"Table {self.name}: read {rows} rows, expected {expected} for the stated scale. "
+            "Nothing was committed; the dataset is incomplete or the scale is wrong."
+        )
 
     def batches(self, batch_rows: int, stats: TransformStats) -> Iterator[Any]:
         """Record batches in ``target_schema``, streamed file by file."""
@@ -104,7 +116,9 @@ def _uniform_schema(fs: Any, table: str, files: Sequence[str]) -> Any:
     return first
 
 
-def _tpc_sources(benchmark_id: str, fs: Any, root: str, tables: Sequence[str], expected: Mapping) -> List[TableSource]:
+def _tpc_sources(
+    benchmark_id: str, fs: Any, root: str, tables: Sequence[str], expected: Mapping, alternatives: Mapping
+) -> List[TableSource]:
     sources = []
     for table in tables:
         files = storage.list_files(fs, _table_root(fs, root, table), (".parquet",))
@@ -119,6 +133,7 @@ def _tpc_sources(benchmark_id: str, fs: Any, root: str, tables: Sequence[str], e
                 target_schema=_normalize_views(schema),
                 filesystem=fs,
                 expected_rows=expected.get(table),
+                alternative_rows=tuple(alternatives.get(table, ())),
             )
         )
     return sources
@@ -269,7 +284,7 @@ def benchmark_table_sources(
     ``location`` is a local path or URI; ``scale`` is the generation scale the caller
     states (used only for expected row counts). Only Parquet input is supported.
     """
-    from lakebench.dataset._resources import expected_row_counts, table_names
+    from lakebench.dataset._resources import alternative_row_counts, expected_row_counts, table_names
 
     if benchmark_id not in BENCHMARK_IDS:
         raise ValueError(f"Unknown benchmark '{benchmark_id}'. Known: {', '.join(BENCHMARK_IDS)}.")
@@ -283,7 +298,8 @@ def benchmark_table_sources(
     fs, root = storage.filesystem(location, storage_options)
     expected = expected_row_counts(benchmark_id, scale)
     if benchmark_id in ("tpch", "tpcds"):
-        return _tpc_sources(benchmark_id, fs, root, selected, expected)
+        alternatives = alternative_row_counts(benchmark_id, scale)
+        return _tpc_sources(benchmark_id, fs, root, selected, expected, alternatives)
     if benchmark_id == "dbolympics":
         return _dbolympics_sources(fs, root, selected, expected)
     return _clickbench_sources(fs, root, selected, expected)
