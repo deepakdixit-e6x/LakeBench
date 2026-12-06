@@ -192,4 +192,4 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-05: ADR-0006 (plan): register loaded datasets in AWS Glue (first) and Unity Catalog OSS (later); every engine must read Glue-registered tables; Iceberg is the cross-engine Glue format. Not implemented yet.
 - 2026-12-05: ADR-0006 phase 1: `lakebench.catalogs` Glue registration (Delta and Iceberg), dataset-job `register` section, `glue` extra, Glue registration capability in catalog descriptors; tested against moto.
 - 2026-12-05: release v2.2.0-e6.11 prepared (catalog image tags and bundled image map, TPC-DS reason row counts, Glue registration).
-- 2026-12-06: TPC-DS `reason` row count: generator model back to 75 (tpcgen-cli --compat c, every scale); data checks leave reason undefined because DuckDB dsdgen writes 35-75 (fixes the #48 regression).
+- 2026-12-06: TPC-DS `reason` row count: expected 75 again (tpcgen-cli --compat c, every scale); loads and data checks also accept DuckDB dsdgen's per-scale count (`alternative_row_counts`, 35 at SF1), whichever generator wrote the data (fixes the #48 regression).
