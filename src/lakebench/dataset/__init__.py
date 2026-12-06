@@ -6,7 +6,7 @@ engine sessions unless a function says so; `inspect_engine_tables` only issues
 read-only ``SELECT`` statements.
 """
 
-from ._resources import canonical_schema_hash, expected_row_counts
+from ._resources import alternative_row_counts, canonical_schema_hash, expected_row_counts
 from .checks import (
     COMPLETENESS,
     CONTENT,
@@ -77,6 +77,7 @@ __all__ = [
     "TableEntry",
     "TableResult",
     "aggregate_status",
+    "alternative_row_counts",
     "build_manifest",
     "canonical_schema_hash",
     "check_completeness",

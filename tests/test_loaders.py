@@ -341,3 +341,36 @@ def test_s3_bucket_region_is_resolved_when_not_given(monkeypatch):
 
     monkeypatch.setattr(pafs, "resolve_s3_region", unreachable)
     storage.filesystem("s3://other/raw")  # falls back to the SDK default region
+
+
+@pytest.mark.parametrize("rows", [35, 75])
+def test_tpcds_reason_loads_with_either_generators_row_count(tmp_path, rows):
+    # SF1 reason: DuckDB's dsdgen writes 35 rows, tpcgen-cli --compat c 75; both are valid.
+    from lakebench.loaders import load_dataset
+
+    reason = pa.table(
+        {
+            "r_reason_sk": pa.array(range(1, rows + 1), pa.int32()),
+            "r_reason_id": pa.array([f"R{i}" for i in range(rows)], pa.string()),
+            "r_reason_desc": pa.array(["d"] * rows, pa.string()),
+        }
+    )
+    _write(tmp_path / "raw" / "reason" / "reason.parquet", reason)
+    load_dataset("tpcds", str(tmp_path / "raw"), str(tmp_path / "delta"), tables=["reason"], scale=1)
+    assert _read_delta(tmp_path / "delta" / "reason").num_rows == rows
+
+
+def test_tpcds_reason_with_another_count_fails(tmp_path):
+    from lakebench.loaders import LoadError, load_dataset
+
+    rows = 10
+    reason = pa.table(
+        {
+            "r_reason_sk": pa.array(range(1, rows + 1), pa.int32()),
+            "r_reason_id": pa.array([f"R{i}" for i in range(rows)], pa.string()),
+            "r_reason_desc": pa.array(["d"] * rows, pa.string()),
+        }
+    )
+    _write(tmp_path / "raw" / "reason" / "reason.parquet", reason)
+    with pytest.raises(LoadError, match="read 10 rows, expected 75 or 35"):
+        load_dataset("tpcds", str(tmp_path / "raw"), str(tmp_path / "delta"), tables=["reason"], scale=1)

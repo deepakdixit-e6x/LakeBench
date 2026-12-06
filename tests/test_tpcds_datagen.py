@@ -589,26 +589,26 @@ def test_shared_cli_runner_accepts_future_tpch_command(monkeypatch, fake_executa
     )
 
 
-# Row counts measured from the pinned tpcgen-cli (`tpcds dat`) output at every defined scale
-# (SF300 and up: the small tables only); the reason table
-# grows with scale, so a static 75 failed every load at SF1 ("read 35 rows, expected 75").
+# Row counts of `tpcgen-cli tpcds dat --compat c` (what LakeBench runs) at every defined scale
+# (SF300 and up: the small tables only), measured with the pinned build and 4.0.0. reason is
+# covered separately: valid generators disagree on it (test below).
 _MEASURED_DIMENSION_ROWS = {
     1: {"call_center": 6, "catalog_page": 11718, "customer": 100000, "customer_address": 50000,
         "customer_demographics": 1920800, "date_dim": 73049, "household_demographics": 7200,
-        "income_band": 20, "inventory": 11745000, "item": 18000, "promotion": 300, "reason": 35,
+        "income_band": 20, "inventory": 11745000, "item": 18000, "promotion": 300,
         "ship_mode": 20, "store": 12, "time_dim": 86400, "warehouse": 5, "web_page": 60, "web_site": 30},
     10: {"call_center": 24, "catalog_page": 12000, "customer": 500000, "customer_address": 250000,
-         "item": 102000, "promotion": 500, "reason": 45, "store": 102, "warehouse": 10, "web_page": 200,
+         "item": 102000, "promotion": 500, "store": 102, "warehouse": 10, "web_page": 200,
          "web_site": 42},
     100: {"call_center": 30, "catalog_page": 20400, "customer": 2000000, "customer_address": 1000000,
-          "item": 204000, "promotion": 1000, "reason": 55, "store": 402, "warehouse": 15, "web_page": 2040,
+          "item": 204000, "promotion": 1000, "store": 402, "warehouse": 15, "web_page": 2040,
           "web_site": 24},
-    300: {"call_center": 36, "catalog_page": 26000, "promotion": 1300, "reason": 60, "store": 804, "warehouse": 17, "web_page": 2604, "web_site": 42},
-    1000: {"call_center": 42, "catalog_page": 30000, "promotion": 1500, "reason": 65, "store": 1002, "warehouse": 20, "web_page": 3000, "web_site": 54},
-    3000: {"call_center": 48, "catalog_page": 36000, "promotion": 1800, "reason": 67, "store": 1350, "warehouse": 22, "web_page": 3600, "web_site": 66},
-    10000: {"call_center": 54, "catalog_page": 40000, "promotion": 2000, "reason": 70, "store": 1500, "warehouse": 25, "web_page": 4002, "web_site": 78},
-    30000: {"call_center": 60, "catalog_page": 46000, "promotion": 2300, "reason": 72, "store": 1704, "warehouse": 27, "web_page": 4602, "web_site": 84},
-    100000: {"call_center": 60, "catalog_page": 50000, "promotion": 2500, "reason": 75, "store": 1902, "warehouse": 30, "web_page": 5004, "web_site": 96},
+    300: {"call_center": 36, "catalog_page": 26000, "promotion": 1300, "store": 804, "warehouse": 17, "web_page": 2604, "web_site": 42},
+    1000: {"call_center": 42, "catalog_page": 30000, "promotion": 1500, "store": 1002, "warehouse": 20, "web_page": 3000, "web_site": 54},
+    3000: {"call_center": 48, "catalog_page": 36000, "promotion": 1800, "store": 1350, "warehouse": 22, "web_page": 3600, "web_site": 66},
+    10000: {"call_center": 54, "catalog_page": 40000, "promotion": 2000, "store": 1500, "warehouse": 25, "web_page": 4002, "web_site": 78},
+    30000: {"call_center": 60, "catalog_page": 46000, "promotion": 2300, "store": 1704, "warehouse": 27, "web_page": 4602, "web_site": 84},
+    100000: {"call_center": 60, "catalog_page": 50000, "promotion": 2500, "store": 1902, "warehouse": 30, "web_page": 5004, "web_site": 96},
 }  # fmt: skip
 
 
@@ -621,8 +621,20 @@ def test_expected_row_counts_match_generator_output(scale):
         assert expected[table] == rows, table
 
 
-def test_reason_rows_between_defined_scales_follow_the_generator():
+def test_reason_rows_follow_the_generator_mode():
     from lakebench.datagen._tpcds_rs import _TPCDSRsDataGenerator as model
+    from lakebench.dataset._resources import expected_row_counts
 
-    # Measured: SF0.1 -> 3, SF2 -> 36, SF5 -> 39, SF50 -> 39.
-    assert [model._expected_row_count("reason", sf) for sf in (0.1, 2, 5, 50)] == [3, 36, 39, 39]
+    # This generator runs tpcgen-cli --compat c: 75 reason rows at every scale (measured SF0.1-100000).
+    assert model.COMMAND_ARGUMENTS == ("--compat", "c")
+    assert {model._expected_row_count("reason", sf) for sf in (0.1, 1, 2, 10, 100, 100000)} == {75}
+    assert model.REASON_ROWS_BY_GENERATOR["tpcgen-cli --compat c"] == model.ROW_COUNT_SCALING["reason"][1]
+    # DuckDB's dsdgen scales reason (35 at SF1 ... 75 at SF100000): checks accept it as an alternative.
+    from lakebench.dataset import alternative_row_counts
+
+    dsdgen = (35, 45, 55, 60, 65, 67, 70, 72)
+    for scale, rows in zip(model.DEFINED_SCALE_FACTORS[1:], dsdgen):
+        assert expected_row_counts("tpcds", scale)["reason"] == 75
+        assert alternative_row_counts("tpcds", scale) == {"reason": (rows,)}
+    assert alternative_row_counts("tpcds", 100000) == {}  # both write 75
+    assert alternative_row_counts("tpcds", 2) == {} and alternative_row_counts("tpch", 1) == {}

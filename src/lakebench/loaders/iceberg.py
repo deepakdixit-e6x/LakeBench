@@ -247,12 +247,9 @@ class IcebergLoader:
                     flush()
             flush()
             close_file()
-            expected = source.expected_rows if check_row_counts else None
-            if expected is not None and rows != expected:
-                raise LoadError(
-                    f"Table {source.name}: read {rows} rows, expected {expected} for the stated scale. "
-                    "Nothing was committed; the dataset is incomplete or the scale is wrong."
-                )
+            error = source.row_count_error(rows) if check_row_counts else None
+            if error:
+                raise LoadError(error)
             if written:
                 # One snapshot for all files; they carry Iceberg field IDs, so no name mapping is needed.
                 table.add_files([_file_uri(table_uri, path) for path in written])
