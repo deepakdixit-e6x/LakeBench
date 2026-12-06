@@ -194,3 +194,4 @@ Phase 1 and Phase 3 run in parallel with Phase 2.
 - 2026-12-05: release v2.2.0-e6.11 prepared (catalog image tags and bundled image map, TPC-DS reason row counts, Glue registration).
 - 2026-12-06: TPC-DS `reason` row count: expected 75 again (tpcgen-cli --compat c, every scale); loads and data checks also accept DuckDB dsdgen's per-scale count (`alternative_row_counts`, 35 at SF1), whichever generator wrote the data (fixes the #48 regression).
 - 2026-12-06: tpcgen-cli 4.0.0 (upstream release, contains the pinned fork's changes; byte-identical output) bundled for Linux x86_64/aarch64, macOS arm64 and Windows x86_64; aarch64 and macOS arm64 wheels; multi-arch dataset image; arm64 CI lane. Trailing empty parts are no longer written, and the wrapper accepts that.
+- 2026-12-06: release v2.2.0-e6.12 prepared (TPC-DS reason row-count fix, tpcgen-cli 4.0.0 for arm64, multi-arch dataset image).
