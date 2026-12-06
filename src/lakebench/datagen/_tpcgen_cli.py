@@ -7,6 +7,18 @@ import subprocess
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+#: (system, machine) -> the native/tpcgen directory with that platform's binary (hatch_build.py
+#: bundles the same binaries in platform wheels).
+PLATFORM_DIRECTORIES = {
+    ("windows", "amd64"): "windows-x86_64",
+    ("windows", "x86_64"): "windows-x86_64",
+    ("linux", "amd64"): "linux-x86_64",
+    ("linux", "x86_64"): "linux-x86_64",
+    ("linux", "aarch64"): "linux-aarch64",
+    ("linux", "arm64"): "linux-aarch64",
+    ("darwin", "arm64"): "macos-arm64",
+}
+
 
 class TpcgenCli:
     """Resolve and invoke the unified tpcgen-cli executable."""
@@ -34,20 +46,13 @@ class TpcgenCli:
         raise ImportError(
             "The bundled tpcgen-cli executable is unavailable for "
             f"{platform.system()} {machine}. Install a supported LakeBench wheel "
-            "(Windows x86_64 or Linux x86_64). TPC-DS can alternatively use "
+            "(Linux x86_64 or aarch64, macOS arm64, Windows x86_64). TPC-DS can alternatively use "
             "backend='duckdb' with lakebench[tpcds_duckdb_datagen] on Python 3.10 or newer."
         )
 
     @staticmethod
     def _source_tree_binary(binary_name: str) -> Optional[Path]:
-        platform_key = (platform.system().lower(), platform.machine().lower())
-        platform_directories = {
-            ("windows", "amd64"): "windows-x86_64",
-            ("windows", "x86_64"): "windows-x86_64",
-            ("linux", "amd64"): "linux-x86_64",
-            ("linux", "x86_64"): "linux-x86_64",
-        }
-        platform_directory = platform_directories.get(platform_key)
+        platform_directory = PLATFORM_DIRECTORIES.get((platform.system().lower(), platform.machine().lower()))
         if platform_directory is None:
             return None
 

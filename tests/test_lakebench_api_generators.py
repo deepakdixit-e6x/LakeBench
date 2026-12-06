@@ -97,7 +97,7 @@ def test_tool_provenance_matches_the_bundled_binaries():
     assert (tool.name, tool.source_revision) == ("tpcgen-cli", TPCGEN_COMMIT)
     requirements = _by_id()["tpch_tpcgen"].requirements
     assert requirements.bundled_platforms == TPCGEN_PLATFORMS
-    # Installation-dependent: the bundled binary is present only on Linux/Windows x86_64.
+    # Installation-dependent: the bundled binary is present only on TPCGEN_PLATFORMS.
     assert requirements.bundled_here == (tool.version is not None)
 
     from lakebench.benchmarks.dbolympics._resources import source_manifest

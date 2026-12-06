@@ -1,12 +1,12 @@
 {
-  "repository": "https://github.com/mwc360/tpcgen-rs",
-  "commit": "eed8a40b6d69b8ed6b5cce88eb3bb6fdcce76c60",
-  "cargo_lock_commit": "40cedfdc6ec7f47080660808897752436d662d0c",
-  "source_branch": "users/mcole/align-tpcds-schema-and-parts",
-  "pull_request": "https://github.com/datafusion-contrib/tpcgen-rs/pull/406",
-  "cli_version": "tpcgen-cli 0.1.0",
-  "platform": "windows",
+  "repository": "https://github.com/datafusion-contrib/tpcgen-rs",
+  "release": "v4.0.0",
+  "commit": "2a9b8868aa1006aded4176abff45318a9e808ba4",
+  "cli_version": "tpcgen-cli 4.0.0",
+  "platform": "windows-x86_64",
   "binary_name": "tpcgen-cli.exe",
-  "binary_sha256": "716a8bdc4c391c492e62c67d1c15808ea61bf64172331810771bd7209d6fe157",
-  "upstream_wheel": "tpcgen_cli-0.1.0-py3-none-win_amd64.whl"
+  "binary_sha256": "cff0bbb78e640a3847306f5aa1c9e10b3818697e49028c47055d37b2bc4b5125",
+  "upstream_wheel": "tpcgen_cli-4.0.0-py3-none-win_amd64.whl",
+  "upstream_wheel_sha256": "469d0a5a6797fa6e98d51a12ef7d16afa7b6f9622d3eb4805acc585725fcd25b",
+  "smoke_tested": false
 }

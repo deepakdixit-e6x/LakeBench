@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/datafusion-contrib/tpcgen-rs",
+  "release": "v4.0.0",
+  "commit": "2a9b8868aa1006aded4176abff45318a9e808ba4",
+  "cli_version": "tpcgen-cli 4.0.0",
+  "platform": "linux-aarch64",
+  "binary_name": "tpcgen-cli",
+  "binary_sha256": "c6ab2ad475c03336350295813a21b1f03166a75370d28ab4c2b1b8e0627af5ed",
+  "upstream_wheel": "tpcgen_cli-4.0.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+  "upstream_wheel_sha256": "2fb311272eb71f99156870d2177164823a4a39730982be9bc2448af8da84c96e",
+  "smoke_tested": true
+}

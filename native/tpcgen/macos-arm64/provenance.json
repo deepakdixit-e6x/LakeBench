@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/datafusion-contrib/tpcgen-rs",
+  "release": "v4.0.0",
+  "commit": "2a9b8868aa1006aded4176abff45318a9e808ba4",
+  "cli_version": "tpcgen-cli 4.0.0",
+  "platform": "macos-arm64",
+  "binary_name": "tpcgen-cli",
+  "binary_sha256": "830131974e643d9287dde8bd431206cea4a2a7f9ea343b34b90f93b79934826b",
+  "upstream_wheel": "tpcgen_cli-4.0.0-py3-none-macosx_11_0_arm64.whl",
+  "upstream_wheel_sha256": "2913936c31b6a28dd171af2e394f73b2c563f75f41154615813ed9b2d3988bf2",
+  "smoke_tested": true
+}

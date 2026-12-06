@@ -79,9 +79,11 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest   # sdist + manylinux wheel with the vendored tpcgen binary
-          # Pure py3-none-any wheel: the build hook bundles tpcgen only on Linux/Windows x86_64,
-          # so an ARM Linux runner yields the pure wheel (macOS runners were not available).
+          # sdist, the manylinux x86_64 wheel (bundled tpcgen-cli for the build host), the pure
+          # py3-none-any wheel (LAKEBENCH_PURE_WHEEL) and the macOS arm64 wheel (its binary and
+          # tag passed explicitly: macOS runners are not available).
+          - os: ubuntu-latest
+          # manylinux aarch64 wheel (the build hook picks the host's linux-aarch64 binary).
           - os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     steps:
@@ -93,16 +95,66 @@ jobs:
         env:
           MATRIX_OS: ${{ matrix.os }}
         run: |
-          if [ "$MATRIX_OS" = "ubuntu-latest" ]; then uv build; else uv build --wheel; fi
+          if [ "$MATRIX_OS" = "ubuntu-latest" ]; then
+            uv build
+            LAKEBENCH_PURE_WHEEL=1 uv build --wheel
+            LAKEBENCH_TPCGEN_BINARY=native/tpcgen/macos-arm64/tpcgen-cli \
+              LAKEBENCH_TPCGEN_PROVENANCE=native/tpcgen/macos-arm64/provenance.json \
+              LAKEBENCH_TPCGEN_LICENSE=native/tpcgen/LICENSE.tpcgen-rs \
+              LAKEBENCH_WHEEL_TAG=py3-none-macosx_11_0_arm64 uv build --wheel
+          else
+            uv build --wheel
+          fi
           ls -l dist
+          # Each platform wheel carries its own platform's binary; the pure wheel none.
+          for wheel in dist/*.whl; do
+            platform=$(unzip -p "$wheel" lakebench/datagen/_bin/provenance.json 2>/dev/null | jq -r .platform || true)
+            case "$wheel" in
+              *-py3-none-any.whl) expected="" ;;
+              *manylinux_2_17_x86_64.whl) expected=linux-x86_64 ;;
+              *manylinux_2_17_aarch64.whl) expected=linux-aarch64 ;;
+              *macosx_11_0_arm64.whl) expected=macos-arm64 ;;
+              *) echo "::error::unexpected wheel $wheel"; exit 1 ;;
+            esac
+            if [ "$platform" != "$expected" ]; then
+              echo "::error::$wheel bundles '${platform}', expected '${expected}'"; exit 1
+            fi
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-${{ matrix.os }}
           path: dist/*
           if-no-files-found: error
 
-  images:
+  dataset-arm64:
+    # The dataset image for linux/arm64, built and smoke-tested natively on an ARM runner (the
+    # bundled linux-aarch64 tpcgen-cli). `images` joins it with the amd64 build under one tag.
     needs: [verify, test]
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      ref: ${{ steps.push.outputs.ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - id: push
+        name: Build, smoke-test and push the arm64 dataset image
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          ref="$IMAGE:${TAG#v}-dataset-arm64"
+          docker build -f docker/runner/Dockerfile --build-arg EXTRAS="$DATASET_EXTRAS" \
+            --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
+            --label org.opencontainers.image.version="${TAG#v}" -t "$ref" .
+          docker/runner/smoke-dataset.sh "$ref" | tee smoke.txt
+          grep -q '^aarch64 "linux-aarch64"' smoke.txt
+          docker push -q "$ref"
+          echo "ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")" >> "$GITHUB_OUTPUT"
+
+  images:
+    needs: [verify, test, dataset-arm64]
     runs-on: ubuntu-latest
     outputs:
       digests: ${{ steps.push.outputs.digests }}
@@ -116,6 +168,7 @@ jobs:
         name: Build and push one runner image per engine extra
         env:
           TAG: ${{ needs.verify.outputs.tag }}
+          ARM64_DATASET: ${{ needs.dataset-arm64.outputs.ref }}
         run: |
           tag="$TAG"
           : > digests.md
@@ -138,22 +191,26 @@ jobs:
               --label org.opencontainers.image.version="${tag#v}" -t "$ref" .
             if [ "$extra" = dataset ]; then
               # Smoke-test before pushing, so a broken dataset image is never published.
-              work="$(mktemp -d)" && chmod 777 "$work"
-              # Generate TPC-H SF0.01, load it as Delta and as Iceberg, and verify both.
-              printf '%s' '{"schema":"lakebench.job/1","datagen":{"generator_id":"tpch_tpcgen","scale_factor":0.01,"target":"/work/raw"},"load":{"target":"/work/delta"},"verify":{}}' > "$work/delta.json"
-              printf '%s' '{"schema":"lakebench.job/1","load":{"loader_id":"pyiceberg","benchmark_id":"tpch","source":"/work/raw","target":"/work/iceberg"},"verify":{}}' > "$work/iceberg.json"
-              for job in delta iceberg; do
-                docker run --rm -v "$work:/work" "$ref" run --job "/work/$job.json" --result "/work/$job-result.json"
-                jq -e '.outcome == "completed" and (.datasets.loaded.tables | length) == 8 and .verification.status == "passed"' "$work/$job-result.json"
-              done
+              docker/runner/smoke-dataset.sh "$ref" | tee smoke.txt
+              grep -q '^x86_64 "linux-x86_64"' smoke.txt
             fi
             if [ "$extra" = base ] && grep -q IMAGES_JSON docker/runner/Dockerfile; then
               # The baked mapping must cover every engine (describe exits 4 otherwise).
               docker run --rm "$ref" describe catalog \
                 | jq -e '(.images.engines | length) > 0 and all(.images.engines[]; .tag != null) and .images.dataset != null'
             fi
-            docker push -q "$ref"
-            digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")
+            if [ "$extra" = dataset ]; then
+              # One tag for linux/amd64 (built here) and linux/arm64 (job dataset-arm64).
+              docker tag "$ref" "$ref-amd64"
+              docker push -q "$ref-amd64"
+              amd64="$(docker inspect --format '{{index .RepoDigests 0}}' "$ref-amd64")"
+              docker buildx imagetools create -t "$ref" "$amd64" "$ARM64_DATASET"
+              digest="$IMAGE@$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest)"
+              docker buildx imagetools inspect "$ref" | grep -q 'linux/arm64'
+            else
+              docker push -q "$ref"
+              digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")
+            fi
             echo "| \`$extra\` | \`$ref\` | \`$digest\` |" >> digests.md
             jq --arg k "$extra" --arg v "$digest" --arg t "$ref" '. + {($k): {image: $v, tag: $t}}' images.json > images.tmp && mv images.tmp images.json
           done
@@ -213,7 +270,7 @@ jobs:
             echo "## Runner images"
             echo
             echo "Engine-to-image mapping, config schemas and the qualification matrix: \`lakebench-service-catalog.json\`."
-            echo "The \`base\` image has no engine SDK and answers \`describe\` calls. The \`dataset\` image generates and loads data (\`datagen\`/\`load\` jobs)."
+            echo "The \`base\` image has no engine SDK and answers \`describe\` calls. The \`dataset\` image generates and loads data (\`datagen\`/\`load\` jobs); it is multi-arch (linux/amd64 and linux/arm64), the others are linux/amd64."
             echo
             echo "| Image (engine extra) | Image tag | Image digest |"
             echo "|---|---|---|"
@@ -221,7 +278,7 @@ jobs:
             echo
             echo "## Artifacts"
             echo
-            echo "Wheels (manylinux x86_64 with bundled tpcgen; py3-none-any without), sdist, lakebench-service-catalog.json, SHA256SUMS."
+            echo "Wheels with the bundled tpcgen-cli for manylinux x86_64, manylinux aarch64 and macOS arm64; py3-none-any without it. Also the sdist, lakebench-service-catalog.json and SHA256SUMS."
             echo
             echo "Qualification status: see docs/qualification.md at this commit. Nothing is live-qualified unless stated there."
           } > notes.md

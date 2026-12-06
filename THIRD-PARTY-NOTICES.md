@@ -89,10 +89,11 @@ their own legal counsel or contact the upstream project.
 
 - **Project:** tpcgen-rs — TPC data generation CLI
 - **Upstream:** https://github.com/datafusion-contrib/tpcgen-rs
-- **Build source:** https://github.com/mwc360/tpcgen-rs
+- **Release:** v4.0.0 (binaries taken from the upstream `tpcgen-cli` 4.0.0 wheels on PyPI)
 - **License:** Apache License 2.0 — see `native/tpcgen/LICENSE.tpcgen-rs`
 
-Platform wheels bundle a prebuilt `tpcgen-cli` binary under `native/tpcgen/`.
+Platform wheels (Linux x86_64 and aarch64, macOS arm64, Windows x86_64) bundle a prebuilt
+`tpcgen-cli` binary under `native/tpcgen/`.
 Per-platform build provenance, including upstream commit and binary checksum, is
 recorded in `native/tpcgen/<platform>/provenance.json`.
 

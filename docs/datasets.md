@@ -86,7 +86,7 @@ their `load` phase, e.g. into Delta). `lakebench_api.describe_generators()`,
 
 | Generator | Benchmark | Published scales | Output formats | Generator options | Requirements |
 |---|---|---|---|---|---|
-| `tpch_tpcgen` | TPC-H | 1, 100, 1000, 10000 | `parquet`, `native` (`.tbl`) | `target_row_group_size_mb`, `compression`, `compression_factor` (Parquet only); `table_list`, `num_threads` | bundled `tpcgen-cli` (Linux/Windows x86_64 wheels) |
+| `tpch_tpcgen` | TPC-H | 1, 100, 1000, 10000 | `parquet`, `native` (`.tbl`) | `target_row_group_size_mb`, `compression`, `compression_factor` (Parquet only); `table_list`, `num_threads` | bundled `tpcgen-cli` (Linux x86_64/aarch64, macOS arm64, Windows x86_64 wheels) |
 | `tpcds_tpcgen` | TPC-DS | 1, 100, 1000, 10000 | `parquet`, `native` (`.dat`) | as TPC-H; `num_threads` Parquet only | bundled `tpcgen-cli` |
 | `dbolympics` | dbOlympics | 1, 100, 1000, 10000 | `parquet` | `executable` (required), `seed`, `num_threads` | binary built from the pinned upstream commit |
 | `clickbench_download` | ClickBench | fixed dataset | `parquet` | `partitioned_files` | network |

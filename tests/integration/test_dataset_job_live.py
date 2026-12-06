@@ -12,8 +12,16 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(sys.version_info < (3, 10), reason="lakebench_api requires Python 3.10+"),
     pytest.mark.skipif(
-        platform.machine().lower() not in ("x86_64", "amd64") or platform.system() not in ("Linux", "Windows"),
-        reason="the bundled tpcgen-cli exists for Linux/Windows x86_64 only",
+        (platform.system().lower(), platform.machine().lower())
+        not in {
+            ("linux", "x86_64"),
+            ("linux", "amd64"),
+            ("linux", "aarch64"),
+            ("linux", "arm64"),
+            ("windows", "amd64"),
+            ("darwin", "arm64"),
+        },
+        reason="no bundled tpcgen-cli for this platform",
     ),
 ]
 

@@ -68,6 +68,36 @@ def test_rust_generator_builds_automatic_multipart_command_and_outputs(tmp_path,
     assert not list(output_dir.rglob("*.json"))
 
 
+@pytest.mark.parametrize(
+    ("written", "missing"),
+    [((1,), ()), ((1, 2, 3), ()), ((1, 3), (2,)), ((), (1,))],
+)
+def test_trailing_parts_may_be_absent_but_not_gaps(tmp_path, fake_executable, written, missing):
+    # tpcgen-cli 4 (like dsdgen) writes only part 1 of a table too small to split.
+    output_dir = tmp_path / "tpcds"
+    generator = _TPCDSRsDataGenerator(
+        scale_factor=10, target_folder_uri=str(output_dir), table_list=["store_sales"], num_threads=1
+    )
+
+    def create_outputs(args):
+        table_dir = Path(args[args.index("--output-dir") + 1]) / "store_sales"
+        table_dir.mkdir()
+        for part_number in written:
+            (table_dir / f"store_sales.{part_number}.parquet").write_bytes(b"parquet")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    generator.cli.run = Mock(side_effect=create_outputs)
+    if not missing:
+        generator.run()
+        names = sorted(path.name for path in (output_dir / "store_sales").glob("*.parquet"))
+        assert names == [f"store_sales-{part:05d}.zstd.parquet" for part in written]
+        return
+    with pytest.raises(RuntimeError, match="did not create expected files") as error:
+        generator.run()
+    assert [f"store_sales-{part:05d}" in str(error.value) for part in missing] == [True] * len(missing)
+    assert "store_sales-00013" not in str(error.value)
+
+
 def test_public_generator_mirrors_tpch_generation_parameters():
     tpcds_parameters = list(inspect.signature(TPCDSDataGenerator).parameters)
     tpch_parameters = list(inspect.signature(TPCHDataGenerator).parameters)
@@ -539,12 +569,37 @@ def test_vendored_binary_checksums_match_provenance():
     for platform_directory, binary_name in (
         ("windows-x86_64", "tpcgen-cli.exe"),
         ("linux-x86_64", "tpcgen-cli"),
+        ("linux-aarch64", "tpcgen-cli"),
+        ("macos-arm64", "tpcgen-cli"),
     ):
         binary_path = bundle_root / platform_directory / binary_name
         manifest = TpcgenCli._validate_packaged_binary(binary_path)
 
-        assert manifest["commit"] == "eed8a40b6d69b8ed6b5cce88eb3bb6fdcce76c60"
-        assert manifest["binary_name"] == binary_name
+        assert (manifest["release"], manifest["commit"]) == ("v4.0.0", "2a9b8868aa1006aded4176abff45318a9e808ba4")
+        assert (manifest["binary_name"], manifest["platform"]) == (binary_name, platform_directory)
+        assert manifest["cli_version"] == "tpcgen-cli 4.0.0"
+
+
+def test_platform_directories_match_the_build_hook_and_describe():
+    import ast
+    import sys
+
+    from lakebench.datagen._tpcgen_cli import PLATFORM_DIRECTORIES
+
+    # hatch_build.py imports hatchling, which tests do not install: read its literal instead.
+    hook = ast.parse((Path(__file__).parents[1] / "hatch_build.py").read_text(encoding="utf-8"))
+    literal = next(
+        node.value
+        for node in ast.walk(hook)
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "VENDORED_BINARIES"
+    )
+    vendored = {key: path.split("/")[0] for key, (path, _) in ast.literal_eval(literal).items()}
+    assert vendored == PLATFORM_DIRECTORIES
+    if sys.version_info >= (3, 10):
+        from lakebench_api.benchmarks import _generators
+
+        assert _generators._TPCGEN_PLATFORM_DIRECTORIES == PLATFORM_DIRECTORIES
+        assert set(_generators.TPCGEN_PLATFORMS) == set(PLATFORM_DIRECTORIES.values())
 
 
 def test_cli_surfaces_subprocess_output(monkeypatch, fake_executable):

@@ -92,8 +92,8 @@ recorded in the manifest.
 
 ### 8. One dataset image and dataset jobs
 
-One image (`…-dataset`, extras `delta`, later `iceberg`) both generates and loads; on
-linux/amd64 it carries the bundled `tpcgen-cli`. The runner accepts dataset jobs
+One image (`…-dataset`, extras `delta`, later `iceberg`) both generates and loads; it is
+built for linux/amd64 and linux/arm64, each with that architecture's bundled `tpcgen-cli`. The runner accepts dataset jobs
 (`datagen`, `load`, or both chained through a local folder) next to benchmark jobs; the
 service catalog maps every generator and loader to that image. The release smoke-tests the
 image with a TPC-H SF0.01 generate-and-load job.

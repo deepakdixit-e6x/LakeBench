@@ -1,3 +1,13 @@
+"""Stages a tpcgen-cli binary from an upstream tpcgen-cli wheel into native/tpcgen/<platform>/.
+
+    python scripts/stage_tpcgen_binary.py --platform linux-aarch64 --license LICENSE \
+        --wheel tpcgen_cli-4.0.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl
+
+Writes the binary and its provenance.json (release, commit, wheel and binary SHA-256). The
+binary is run (``--version``, ``tpcds --help``) when it can execute on this host; pass
+``--skip-smoke-test`` for another platform's binary and give ``--cli-version`` instead.
+"""
+
 import argparse
 import hashlib
 import json
@@ -5,21 +15,22 @@ import stat
 import subprocess
 import zipfile
 from pathlib import Path
+from typing import List, Optional
 
-UPSTREAM_REPOSITORY = "https://github.com/mwc360/tpcgen-rs"
-UPSTREAM_COMMIT = "eed8a40b6d69b8ed6b5cce88eb3bb6fdcce76c60"
-UPSTREAM_LOCK_COMMIT = "40cedfdc6ec7f47080660808897752436d662d0c"
+UPSTREAM_REPOSITORY = "https://github.com/datafusion-contrib/tpcgen-rs"
+UPSTREAM_RELEASE = "v4.0.0"
+UPSTREAM_COMMIT = "2a9b8868aa1006aded4176abff45318a9e808ba4"
+#: Directory under native/tpcgen -> binary name.
+PLATFORMS = {
+    "linux-x86_64": "tpcgen-cli",
+    "linux-aarch64": "tpcgen-cli",
+    "macos-arm64": "tpcgen-cli",
+    "windows-x86_64": "tpcgen-cli.exe",
+}
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def find_upstream_wheel(wheel_directory: Path) -> Path:
-    wheels = list(wheel_directory.glob("tpcgen_cli-*.whl"))
-    if len(wheels) != 1:
-        raise RuntimeError(f"Expected one tpcgen-cli wheel in {wheel_directory}, found {len(wheels)}.")
-    return wheels[0]
-
-
-def extract_binary(wheel_path: Path, output_directory: Path, platform_name: str) -> Path:
-    binary_name = "tpcgen-cli.exe" if platform_name == "windows" else "tpcgen-cli"
+def extract_binary(wheel_path: Path, output_directory: Path, binary_name: str) -> Path:
     with zipfile.ZipFile(wheel_path) as wheel:
         candidates = [name for name in wheel.namelist() if name.endswith(f"/scripts/{binary_name}")]
         if len(candidates) != 1:
@@ -55,41 +66,41 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def main() -> None:
+def main(argv: Optional[List[str]] = None) -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--wheel-directory", type=Path, required=True)
-    parser.add_argument("--upstream-root", type=Path, required=True)
-    parser.add_argument("--output-directory", type=Path, required=True)
-    parser.add_argument("--platform", choices=("linux", "windows"), required=True)
-    args = parser.parse_args()
+    parser.add_argument("--wheel", type=Path, required=True, help="Upstream tpcgen-cli wheel for --platform.")
+    parser.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
+    parser.add_argument("--license", type=Path, help="Upstream LICENSE; copied to native/tpcgen/LICENSE.tpcgen-rs.")
+    parser.add_argument("--skip-smoke-test", action="store_true", help="The binary cannot run on this host.")
+    parser.add_argument("--cli-version", help="Version text (`tpcgen-cli --version`) when not smoke-tested.")
+    args = parser.parse_args(argv)
+    if args.skip_smoke_test and not args.cli_version:
+        parser.error("--skip-smoke-test needs --cli-version.")
 
-    args.output_directory.mkdir(parents=True, exist_ok=True)
-    wheel_path = find_upstream_wheel(args.wheel_directory)
-    binary_path = extract_binary(wheel_path, args.output_directory, args.platform)
-    version = run_smoke_test(binary_path)
-
-    license_source = args.upstream_root / "LICENSE"
-    license_target = args.output_directory / "LICENSE.tpcgen-rs"
-    license_target.write_bytes(license_source.read_bytes())
+    output_directory = ROOT / "native" / "tpcgen" / args.platform
+    output_directory.mkdir(parents=True, exist_ok=True)
+    binary_path = extract_binary(args.wheel, output_directory, PLATFORMS[args.platform])
+    version = args.cli_version if args.skip_smoke_test else run_smoke_test(binary_path)
+    if args.license:
+        (ROOT / "native" / "tpcgen" / "LICENSE.tpcgen-rs").write_bytes(args.license.read_bytes())
 
     provenance = {
         "repository": UPSTREAM_REPOSITORY,
+        "release": UPSTREAM_RELEASE,
         "commit": UPSTREAM_COMMIT,
-        "cargo_lock_commit": UPSTREAM_LOCK_COMMIT,
-        "source_branch": "users/mcole/align-tpcds-schema-and-parts",
-        "pull_request": "https://github.com/datafusion-contrib/tpcgen-rs/pull/406",
         "cli_version": version,
         "platform": args.platform,
         "binary_name": binary_path.name,
         "binary_sha256": sha256(binary_path),
-        "upstream_wheel": wheel_path.name,
+        "upstream_wheel": args.wheel.name,
+        "upstream_wheel_sha256": sha256(args.wheel),
+        "smoke_tested": not args.skip_smoke_test,
     }
-    provenance_path = args.output_directory / "provenance.json"
+    provenance_path = output_directory / "provenance.json"
     provenance_path.write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
 
-    print(f"binary={binary_path.resolve()}")
-    print(f"provenance={provenance_path.resolve()}")
-    print(f"license={license_target.resolve()}")
+    print(f"binary={binary_path}")
+    print(f"provenance={provenance_path}")
 
 
 if __name__ == "__main__":

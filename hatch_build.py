@@ -7,15 +7,21 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 
 class CustomBuildHook(BuildHookInterface):
+    # (system, machine) of the build host -> (binary under native/tpcgen, wheel tag). Another
+    # platform's wheel is built with LAKEBENCH_TPCGEN_BINARY and friends (see below), and a pure
+    # py3-none-any wheel with LAKEBENCH_PURE_WHEEL=1.
     VENDORED_BINARIES = {
         ("windows", "amd64"): ("windows-x86_64/tpcgen-cli.exe", "py3-none-win_amd64"),
         ("windows", "x86_64"): ("windows-x86_64/tpcgen-cli.exe", "py3-none-win_amd64"),
         ("linux", "amd64"): ("linux-x86_64/tpcgen-cli", "py3-none-manylinux_2_17_x86_64"),
         ("linux", "x86_64"): ("linux-x86_64/tpcgen-cli", "py3-none-manylinux_2_17_x86_64"),
+        ("linux", "aarch64"): ("linux-aarch64/tpcgen-cli", "py3-none-manylinux_2_17_aarch64"),
+        ("linux", "arm64"): ("linux-aarch64/tpcgen-cli", "py3-none-manylinux_2_17_aarch64"),
+        ("darwin", "arm64"): ("macos-arm64/tpcgen-cli", "py3-none-macosx_11_0_arm64"),
     }
 
     def initialize(self, version, build_data):
-        if self.target_name != "wheel":
+        if self.target_name != "wheel" or os.environ.get("LAKEBENCH_PURE_WHEEL") == "1":
             return
 
         binary = os.environ.get("LAKEBENCH_TPCGEN_BINARY")
