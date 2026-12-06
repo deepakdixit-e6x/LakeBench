@@ -69,6 +69,34 @@ jobs:
             echo "::error::Loader or registration tests were skipped although their extras are installed"; exit 1
           fi
 
+  arm64:
+    # Linux aarch64 with the bundled linux-aarch64 tpcgen-cli: the unit tests plus the generator
+    # tests and the dataset job (generate, load, verify) that need the binary to run.
+    name: arm64 (tpcgen)
+    runs-on: ubuntu-24.04-arm
+    needs: lint
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --group dev --extra delta --extra duckdb --extra tpcds_datagen --extra tpch_datagen
+
+      - name: Run unit tests
+        run: uv run pytest tests/ --ignore=tests/integration -q --tb=short
+
+      - name: Run the tpcgen tests and dataset job (must not skip)
+        run: |
+          set -euo pipefail
+          uv run python -c "from lakebench.datagen._tpcgen_cli import TpcgenCli; c = TpcgenCli(); assert c.provenance['platform'] == 'linux-aarch64', c.provenance; print(c.provenance['cli_version'])"
+          uv run pytest tests/test_tpc_native_format.py tests/test_tpcds_datagen.py tests/integration/test_dataset_job_live.py -v --tb=short -rs | tee tpcgen.txt
+          if grep -q SKIPPED tpcgen.txt; then echo "::error::tpcgen tests were skipped on arm64"; exit 1; fi
+
   integration-tests:
     name: integration (${{ matrix.engine }})
     runs-on: ubuntu-latest
@@ -80,7 +108,7 @@ jobs:
           - engine: duckdb
             allow_failure: false
             extras_flags: "--extra duckdb --extra delta --extra tpcds_datagen --extra tpch_datagen"
-            # The dataset job test needs the bundled tpcgen-cli (x86_64) and the delta extra; the
+            # The dataset job test needs the bundled tpcgen-cli and the delta extra; the
             # describe_queries parity test compares rendering with a real DuckDB benchmark.
             test_file: "tests/integration/test_duckdb.py tests/integration/test_dataset_job_live.py tests/test_lakebench_api_queries.py tests/test_lakebench_api_query_sets.py"
           # Daft is intentionally absent: it cannot read the Arrow `Utf8View` the TPC

@@ -67,7 +67,8 @@ custom `lakebench.query_set/1` set on the job's engine, rendered like built-in q
 
 A job with `datagen`, `load`, `verify` and/or `register` sections instead of `engine`/`workload` prepares data
 (ADR-0004). It runs in the **dataset image** (`…-dataset`: LakeBench, the API layer, the
-bundled `tpcgen-cli` on linux/amd64, and the loader extras), which needs no engine SDK.
+bundled `tpcgen-cli`, and the loader extras), which needs no engine SDK. The dataset image is
+multi-arch (linux/amd64 and linux/arm64, one tag); the other runner images are linux/amd64.
 
 ```json
 {

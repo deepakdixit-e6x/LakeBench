@@ -24,7 +24,11 @@ deployable package used by the benchmarking service.
    - checks the tag matches the pyproject version and the commit is on `e6-staging`;
    - checks `uv.lock` matches `pyproject.toml` (`--locked`) and runs the unit tests on Python
      3.8, 3.11 and 3.13;
-   - builds the sdist, a manylinux x86_64 wheel (bundled tpcgen) and a `py3-none-any` wheel;
+   - builds the sdist, wheels with the bundled tpcgen-cli for manylinux x86_64, manylinux
+     aarch64 and macOS arm64, and a `py3-none-any` wheel without it; a check fails the build if
+     a wheel bundles another platform's binary;
+   - builds the dataset image for linux/arm64 on an ARM runner (smoke-tested there) and joins it
+     with the linux/amd64 build under one multi-arch tag;
    - builds and pushes the base runner image (no engine extra) and one runner image per engine
      extra to `ghcr.io/<owner>/lakebench-runner:<tag without v>-<extra>`, e.g.
      `2.2.0-e6.1-duckdb` and `2.2.0-e6.1-base` (see `docs/e6/runner.md`);

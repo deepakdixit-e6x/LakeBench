@@ -1,6 +1,7 @@
 """Dataset job with the real bundled tpcgen-cli: generate TPC-H SF0.01, then load it as Delta.
 
-Runs where the bundled generator exists (Linux/Windows x86_64); CI runs it in the DuckDB lane.
+Runs where the bundled generator exists (`PLATFORM_DIRECTORIES`); CI runs it in the DuckDB and
+arm64 lanes.
 """
 
 import platform
@@ -8,12 +9,14 @@ import sys
 
 import pytest
 
+from lakebench.datagen._tpcgen_cli import PLATFORM_DIRECTORIES
+
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(sys.version_info < (3, 10), reason="lakebench_api requires Python 3.10+"),
     pytest.mark.skipif(
-        platform.machine().lower() not in ("x86_64", "amd64") or platform.system() not in ("Linux", "Windows"),
-        reason="the bundled tpcgen-cli exists for Linux/Windows x86_64 only",
+        (platform.system().lower(), platform.machine().lower()) not in PLATFORM_DIRECTORIES,
+        reason="no bundled tpcgen-cli for this platform",
     ),
 ]
 

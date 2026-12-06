@@ -140,6 +140,8 @@ class _TpcgenRsDataGenerator:
         self.num_threads = num_threads if num_threads is not None else (os.cpu_count() or 1)
         self.cli = TpcgenCli()
         self.parts_by_table = {table_name: self._calculate_optimal_parts(table_name) for table_name in self.table_list}
+        #: Parts tpcgen-cli actually wrote per table (set by `run()`; can be fewer than requested).
+        self.parts_written: Dict[str, int] = {}
 
     def run(self) -> None:
         self._prepare_target()
@@ -168,9 +170,36 @@ class _TpcgenRsDataGenerator:
                 logger.info(result.stderr.rstrip())
 
         self._normalize_outputs()
-        missing_outputs = [str(path) for path in self._expected_outputs() if not path.is_file()]
+        missing_outputs = self._missing_outputs()
         if missing_outputs:
             raise RuntimeError("tpcgen-cli did not create expected files: " + ", ".join(missing_outputs))
+
+    def _missing_outputs(self) -> List[str]:
+        """Expected part files that are missing, other than trailing parts left out on purpose.
+
+        Like dsdgen, tpcgen-cli 4 writes only part 1 of a table too small to split (TPC-DS
+        dimensions, small fact tables), so with ``--parts N`` the last parts may be absent. Part 1
+        and every part before the last one written must exist.
+        """
+        missing = []
+        for table_name in self.table_list:
+            paths = [
+                self.target_folder / table_name / self._output_file_name(table_name, part_number)
+                for part_number in range(1, self.parts_by_table[table_name] + 1)
+            ]
+            present = [path.is_file() for path in paths]
+            last = max((index for index, exists in enumerate(present) if exists), default=0)
+            self.parts_written[table_name] = last + 1 if any(present) else 0
+            missing.extend(str(path) for path, exists in zip(paths[: last + 1], present) if not exists)
+            if last + 1 < len(paths):
+                logger.info(
+                    "%s %s: tpcgen-cli wrote %d of %d requested parts (the rest would be empty).",
+                    self.BENCHMARK_LABEL,
+                    table_name,
+                    last + 1,
+                    len(paths),
+                )
+        return missing
 
     def dataset_manifest(self, include_row_counts: bool = True):
         """
@@ -188,6 +217,9 @@ class _TpcgenRsDataGenerator:
             arguments[index].lstrip("-"): arguments[index + 1] for index in range(0, len(arguments) - 1, 2)
         }
         parameters = {"num_threads": self.num_threads, "parts": dict(sorted(self.parts_by_table.items()))}
+        if self.parts_written and self.parts_written != self.parts_by_table:
+            # tpcgen-cli writes only part 1 of tables too small to split (see `_missing_outputs`).
+            parameters["parts_written"] = dict(sorted(self.parts_written.items()))
         if self.output_format == "parquet":
             parameters.update(
                 compression=self.compression,
@@ -243,17 +275,6 @@ class _TpcgenRsDataGenerator:
                         str(source_file),
                         str(table_folder / self._output_file_name(table_name, part_number)),
                     )
-
-    def _expected_outputs(self) -> List[Path]:
-        outputs = []
-        for table_name in self.table_list:
-            part_count = self.parts_by_table[table_name]
-            table_folder = self.target_folder / table_name
-            outputs.extend(
-                table_folder / self._output_file_name(table_name, part_number)
-                for part_number in range(1, part_count + 1)
-            )
-        return outputs
 
     def _output_file_name(self, table_name: str, part_number: int) -> str:
         if self.output_format == "native":

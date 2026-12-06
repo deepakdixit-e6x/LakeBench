@@ -26,10 +26,21 @@ from ..descriptors import GeneratorDescriptor, GeneratorRequirements, GeneratorT
 PUBLISHED_SCALES = (1, 100, 1000, 10000)
 
 #: tpcgen-rs as pinned by native/tpcgen/*/provenance.json (a test keeps these in sync).
-TPCGEN_SOURCE = "https://github.com/mwc360/tpcgen-rs"
-TPCGEN_COMMIT = "eed8a40b6d69b8ed6b5cce88eb3bb6fdcce76c60"
+TPCGEN_SOURCE = "https://github.com/datafusion-contrib/tpcgen-rs"
+TPCGEN_COMMIT = "2a9b8868aa1006aded4176abff45318a9e808ba4"
 #: Wheels that bundle tpcgen-cli (hatch_build.py); every other platform gets the pure wheel.
-TPCGEN_PLATFORMS = ("linux-x86_64", "windows-x86_64")
+TPCGEN_PLATFORMS = ("linux-aarch64", "linux-x86_64", "macos-arm64", "windows-x86_64")
+#: (system, machine) -> native/tpcgen directory; equal to lakebench.datagen._tpcgen_cli's
+#: PLATFORM_DIRECTORIES (a test checks), kept here so describing imports no generator code.
+_TPCGEN_PLATFORM_DIRECTORIES = {
+    ("windows", "amd64"): "windows-x86_64",
+    ("windows", "x86_64"): "windows-x86_64",
+    ("linux", "amd64"): "linux-x86_64",
+    ("linux", "x86_64"): "linux-x86_64",
+    ("linux", "aarch64"): "linux-aarch64",
+    ("linux", "arm64"): "linux-aarch64",
+    ("darwin", "arm64"): "macos-arm64",
+}
 
 _PARQUET_ONLY = ("parquet",)
 
@@ -245,12 +256,10 @@ def _tpcgen_provenance() -> dict[str, Any] | None:
         return None
     datagen_dir = Path(next(iter(spec.submodule_search_locations)))
     candidates = [datagen_dir / "_bin" / "provenance.json"]
-    machine = platform.machine().lower()
-    if machine in ("x86_64", "amd64"):
-        system = platform.system().lower()
-        if system in ("linux", "windows"):
-            # Source checkouts keep the binaries under native/ (see TpcgenCli._source_tree_binary).
-            candidates.append(datagen_dir.parents[2] / "native" / "tpcgen" / f"{system}-x86_64" / "provenance.json")
+    directory = _TPCGEN_PLATFORM_DIRECTORIES.get((platform.system().lower(), platform.machine().lower()))
+    if directory is not None:
+        # Source checkouts keep the binaries under native/ (see TpcgenCli._source_tree_binary).
+        candidates.append(datagen_dir.parents[2] / "native" / "tpcgen" / directory / "provenance.json")
     for path in candidates:
         binary = path.parent / ("tpcgen-cli.exe" if platform.system() == "Windows" else "tpcgen-cli")
         if path.is_file() and binary.is_file():
