@@ -140,6 +140,8 @@ class _TpcgenRsDataGenerator:
         self.num_threads = num_threads if num_threads is not None else (os.cpu_count() or 1)
         self.cli = TpcgenCli()
         self.parts_by_table = {table_name: self._calculate_optimal_parts(table_name) for table_name in self.table_list}
+        #: Parts tpcgen-cli actually wrote per table (set by `run()`; can be fewer than requested).
+        self.parts_written: Dict[str, int] = {}
 
     def run(self) -> None:
         self._prepare_target()
@@ -187,6 +189,7 @@ class _TpcgenRsDataGenerator:
             ]
             present = [path.is_file() for path in paths]
             last = max((index for index, exists in enumerate(present) if exists), default=0)
+            self.parts_written[table_name] = last + 1 if any(present) else 0
             missing.extend(str(path) for path, exists in zip(paths[: last + 1], present) if not exists)
             if last + 1 < len(paths):
                 logger.info(
@@ -214,6 +217,9 @@ class _TpcgenRsDataGenerator:
             arguments[index].lstrip("-"): arguments[index + 1] for index in range(0, len(arguments) - 1, 2)
         }
         parameters = {"num_threads": self.num_threads, "parts": dict(sorted(self.parts_by_table.items()))}
+        if self.parts_written and self.parts_written != self.parts_by_table:
+            # tpcgen-cli writes only part 1 of tables too small to split (see `_missing_outputs`).
+            parameters["parts_written"] = dict(sorted(self.parts_written.items()))
         if self.output_format == "parquet":
             parameters.update(
                 compression=self.compression,

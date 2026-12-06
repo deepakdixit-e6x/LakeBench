@@ -92,6 +92,7 @@ jobs:
 
       - name: Run the tpcgen tests and dataset job (must not skip)
         run: |
+          set -euo pipefail
           uv run python -c "from lakebench.datagen._tpcgen_cli import TpcgenCli; c = TpcgenCli(); assert c.provenance['platform'] == 'linux-aarch64', c.provenance; print(c.provenance['cli_version'])"
           uv run pytest tests/test_tpc_native_format.py tests/test_tpcds_datagen.py tests/integration/test_dataset_job_live.py -v --tb=short -rs | tee tpcgen.txt
           if grep -q SKIPPED tpcgen.txt; then echo "::error::tpcgen tests were skipped on arm64"; exit 1; fi

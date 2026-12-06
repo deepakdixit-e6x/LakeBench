@@ -91,6 +91,10 @@ def test_trailing_parts_may_be_absent_but_not_gaps(tmp_path, fake_executable, wr
         generator.run()
         names = sorted(path.name for path in (output_dir / "store_sales").glob("*.parquet"))
         assert names == [f"store_sales-{part:05d}.zstd.parquet" for part in written]
+        assert generator.parts_written == {"store_sales": len(written)}
+        recorded = generator.dataset_manifest(include_row_counts=False).generator.parameters
+        assert recorded["parts"] == {"store_sales": 13}
+        assert recorded["parts_written"] == {"store_sales": len(written)}
         return
     with pytest.raises(RuntimeError, match="did not create expected files") as error:
         generator.run()

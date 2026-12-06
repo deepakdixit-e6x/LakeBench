@@ -148,6 +148,7 @@ jobs:
           docker build -f docker/runner/Dockerfile --build-arg EXTRAS="$DATASET_EXTRAS" \
             --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
             --label org.opencontainers.image.version="${TAG#v}" -t "$ref" .
+          set -o pipefail
           docker/runner/smoke-dataset.sh "$ref" | tee smoke.txt
           grep -q '^aarch64 "linux-aarch64"' smoke.txt
           docker push -q "$ref"
@@ -191,6 +192,7 @@ jobs:
               --label org.opencontainers.image.version="${tag#v}" -t "$ref" .
             if [ "$extra" = dataset ]; then
               # Smoke-test before pushing, so a broken dataset image is never published.
+              set -o pipefail
               docker/runner/smoke-dataset.sh "$ref" | tee smoke.txt
               grep -q '^x86_64 "linux-x86_64"' smoke.txt
             fi
