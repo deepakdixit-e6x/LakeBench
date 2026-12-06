@@ -187,6 +187,8 @@ def expected_row_counts(benchmark_id: str, scale: Optional[float]) -> Dict[str, 
         if scale is not None and scale > 0 and scale in model.DEFINED_SCALE_FACTORS:
             for table in list(model.ROW_COUNT_SCALING) + ["inventory"]:
                 counts[table] = model._expected_row_count(table, scale)
+            # Valid generators disagree on reason (model.REASON_ROWS_BY_GENERATOR): not checked.
+            counts["reason"] = None
     elif benchmark_id == "clickbench":
         counts["hits"] = CLICKBENCH_HITS_ROWS
     else:

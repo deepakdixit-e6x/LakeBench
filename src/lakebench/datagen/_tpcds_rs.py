@@ -37,6 +37,13 @@ class _TPCDSRsDataGenerator(_TpcgenRsDataGenerator):
     ]
     SIZE_REFERENCE_SCALE_FACTOR = 10
     DEFINED_SCALE_FACTORS = (0, 1, 10, 100, 300, 1000, 3000, 10000, 30000, 100000)
+    #: Measured `reason` rows at DEFINED_SCALE_FACTORS by generator mode. The modes disagree, so
+    #: data checks cannot tell a wrong count from another valid generator's (TPC-DS defines no
+    #: single count here): `expected_row_counts` leaves reason undefined.
+    REASON_ROWS_BY_GENERATOR = {
+        "tpcgen-cli --compat c": (0, 75, 75, 75, 75, 75, 75, 75, 75, 75),
+        "dsdgen (DuckDB), tpcgen-cli --compat trino": (0, 35, 45, 55, 60, 65, 67, 70, 72, 75),
+    }
     # Final output row counts from the TPC-DS scaling model. Fact and return
     # tables scale linearly and therefore do not need entries here.
     ROW_COUNT_SCALING = {
@@ -62,8 +69,10 @@ class _TPCDSRsDataGenerator(_TpcgenRsDataGenerator):
             (0, 18000, 102000, 204000, 264000, 300000, 360000, 402000, 462000, 502000),
         ),
         "promotion": ("logarithmic", (0, 300, 500, 1000, 1300, 1500, 1800, 2000, 2300, 2500)),
-        # Grows with scale (dsdgen/tpcgen-cli: 35 at SF1 ... 75 at SF100000), not static.
-        "reason": ("logarithmic", (0, 35, 45, 55, 60, 65, 67, 70, 72, 75)),
+        # tpcgen-cli --compat c (what this generator runs) writes 75 rows at every scale. dsdgen as
+        # embedded in DuckDB, and tpcgen-cli --compat trino, scale it instead (35 at SF1 ... 75 at
+        # SF100000), so `expected_row_counts` leaves reason undefined (see REASON_ROWS_BY_GENERATOR).
+        "reason": ("static", (0, 75, 75, 75, 75, 75, 75, 75, 75, 75)),
         "ship_mode": ("static", (0, 20, 20, 20, 20, 20, 20, 20, 20, 20)),
         "store": ("logarithmic", (0, 12, 102, 402, 804, 1002, 1350, 1500, 1704, 1902)),
         "time_dim": ("static", (0, 86400, 86400, 86400, 86400, 86400, 86400, 86400, 86400, 86400)),
