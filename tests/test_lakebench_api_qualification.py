@@ -42,7 +42,7 @@ def _cells_for(cells, benchmark_id, engine_id, mode):
 
 
 def test_every_registered_engine_benchmark_and_mode_has_a_cell(cells, benchmarks, engines):
-    assert len(engines) == 8
+    assert len(engines) == 9
     for engine_id in engines:
         for benchmark_id, descriptor in benchmarks.items():
             for mode in descriptor.workload_modes:
@@ -205,7 +205,7 @@ def test_bundled_render_checks_match_current_rendering(cells):
             failures,
         ), cell.key
     # Every registered engine/benchmark pair that the core benchmark registry supports was rendered.
-    assert len(computed) == 8 * 3 + 2
+    assert len(computed) == 9 * 3 + 2
 
 
 # --- Model validation ---------------------------------------------------------------------

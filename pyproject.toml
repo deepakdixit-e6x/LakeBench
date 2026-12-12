@@ -73,6 +73,10 @@ trino = ["trino==0.340.0; python_version >= '3.9'", "pandas>=1.4.0; python_versi
 # the resolver picks the newest version available in whichever index is
 # configured, and internal mirrors can lag several days behind PyPI.
 sail = ["pysail>=0.7.1; python_version >= '3.10'", "pyspark[connect]>=4.0.0; python_version >= '3.10'", "deltalake>=1.6.2; python_version >= '3.10'", "pyarrow>=16.0.0; python_version >= '3.10'"]
+# Lakeserve (Apache-2.0) over Spark Connect: a remote server LakeBench does not start. The adapter
+# uses two PySpark Spark Connect client internals that are the same in 4.0 to 4.3 (see
+# lakebench.engines.lakeserve), hence the major-version bound.
+lakeserve = ["pyspark[connect]>=4.0.0,<5; python_version >= '3.10'", "pyarrow>=16.0.0; python_version >= '3.10'", "pandas>=1.4.0; python_version >= '3.10'"]
 # Fabric Data Warehouse connects over ODBC, so it also needs the Microsoft ODBC
 # Driver 18 for SQL Server installed on the host.
 # Result-log appends use pinned Delta and reuse the core PyArrow floor.
@@ -166,6 +170,8 @@ ignore = [
 conflicts = [
     [{ extra = "spark" }, { extra = "sail" }],
     [{ extra = "databricks_spark" }, { extra = "sail" }],
+    # Lakeserve needs PySpark 4 (Spark Connect); the spark extra pins PySpark 3.5.
+    [{ extra = "spark" }, { extra = "lakeserve" }],
     # Daft and Warehouse use Delta 1.5.x; DuckDB, DataFusion, Polars, and Sail require 1.6.x.
     [{ extra = "daft" }, { extra = "duckdb" }],
     [{ extra = "daft" }, { extra = "datafusion" }],

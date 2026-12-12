@@ -10,6 +10,7 @@ from .e6data import E6Data
 from .fabric_data_warehouse import FabricDataWarehouse, FabricWarehouse
 from .fabric_spark import FabricSpark
 from .hdi_spark import HDISpark
+from .lakeserve import Lakeserve
 from .polars import Polars
 from .sail import Sail
 from .snowflake import Snowflake

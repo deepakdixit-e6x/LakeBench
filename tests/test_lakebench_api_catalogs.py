@@ -59,7 +59,11 @@ def test_iceberg_rest_is_a_protocol_not_a_table_format(providers, engines):
     for engine in engines.values():
         assert "iceberg" not in engine.capabilities.table_formats
         for support in engine.catalogs:
-            assert "iceberg" not in support.table_formats
+            # Speaking the REST protocol never implies Iceberg access; only a tested read does (Lakeserve).
+            assert support.provider_id != "iceberg_rest" or not support.table_formats
+            if "iceberg" in support.table_formats:
+                assert (engine.engine_id, support.provider_id) == ("lakeserve", "engine_native")
+                assert support.supports("read") and support.state in ("locally_tested", "live_qualified")
 
 
 def test_read_registration_and_write_are_distinguished(engines):

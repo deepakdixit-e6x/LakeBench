@@ -195,6 +195,7 @@ def test_secret_annotations():
         "datafusion": ("storage_options",),
         "duckdb": ("storage_options",),
         "e6data": ("auth.token", "connection_options"),
+        "lakeserve": ("auth.password",),
         "snowflake": (
             "auth.password",
             "auth.private_key",
@@ -463,6 +464,7 @@ def test_failed_builtin_load_is_retried(monkeypatch):
         "datafusion",
         "duckdb",
         "e6data",
+        "lakeserve",
         "snowflake",
         "starburst_galaxy",
         "trino",

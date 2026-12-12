@@ -583,6 +583,96 @@
     },
     {
       "benchmark_id": "clickbench",
+      "engine_id": "lakeserve",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "lakeserve",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "lakeserve",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-12",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "70219be",
+        "lakebench_version": "2.2.0+e6.12",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "clickbench",
+      "engine_id": "lakeserve",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 43,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 43,
+            "total": 43
+          }
+        ],
+        "date": "2026-12-12",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "70219be",
+        "lakebench_version": "2.2.0+e6.12",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "Rendered only: not run against Lakeserve.",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "clickbench",
       "engine_id": "snowflake",
       "evidence": null,
       "failing_ids": [],
@@ -1094,6 +1184,30 @@
       "source": "bundled",
       "state": "rendered",
       "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "lakeserve",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "dbolympics",
+      "engine_id": "lakeserve",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Engine not registered for dbOlympics (DBOlympics.BENCHMARK_IMPL_REGISTRY).",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
       "workload_mode": "query"
     },
     {
@@ -1802,6 +1916,126 @@
       "notes": "",
       "source": "bundled",
       "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "lakeserve",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "lakeserve",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "lakeserve",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-12",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "70219be",
+        "lakebench_version": "2.2.0+e6.12",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpcds",
+      "engine_id": "lakeserve",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 103,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 103,
+            "total": 103
+          },
+          {
+            "checked": 103,
+            "data": "TPC-DS SF 0.1",
+            "failing_ids": [
+              "q64",
+              "q90"
+            ],
+            "kind": "execute",
+            "notes": "q64: nested loop join plan, does not finish (cancelled at 60 s); q90: Division by zero (ANSI mode).",
+            "passed": 101,
+            "total": 103
+          },
+          {
+            "checked": 101,
+            "data": "TPC-DS SF 0.1 vs DuckDB on the same Parquet",
+            "failing_ids": [
+              "q27",
+              "q36"
+            ],
+            "kind": "compare",
+            "notes": "q27, q36: no grand-total row from ROLLUP over no input rows (Spark semantics).",
+            "passed": 99,
+            "total": 103
+          }
+        ],
+        "date": "2026-12-12",
+        "environment": "ghcr.io/contrastdata/lakeserve:0.2.1 (lakeserve start, single node) in Docker, pyspark 4.0.1",
+        "lakebench_commit": "70219be",
+        "lakebench_version": "2.2.0+e6.12",
+        "notes": "",
+        "references": [
+          "tests/integration/test_lakeserve_live.py",
+          "docs/engines/lakeserve/README.md"
+        ],
+        "scale": "TPC-DS SF 0.1 generated by tpcgen-cli, created as Iceberg tables in the server's local catalog"
+      },
+      "failing_ids": [
+        "q27",
+        "q36",
+        "q64",
+        "q90"
+      ],
+      "full_suite": false,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
       "storage_profile": "engine_native",
       "workload_mode": "query"
     },
@@ -2750,6 +2984,115 @@
       "notes": "",
       "source": "bundled",
       "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "lakeserve",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "lakeserve",
+      "evidence": null,
+      "failing_ids": [],
+      "full_suite": false,
+      "notes": "Query-only adapter (SUPPORTS_LOAD = False): load modes are rejected before any work.",
+      "source": "bundled",
+      "state": "unimplemented",
+      "storage_profile": "any",
+      "workload_mode": "load_and_query"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "lakeserve",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-12",
+        "environment": "SQLGlot 30.18.0 rendering only; no engine",
+        "lakebench_commit": "70219be",
+        "lakebench_version": "2.2.0+e6.12",
+        "notes": "Rendered only for this mode.",
+        "references": [
+          "tests/test_lakebench_api_qualification.py::test_bundled_render_checks_match_current_rendering"
+        ],
+        "scale": null
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "rendered",
+      "storage_profile": "engine_native",
+      "workload_mode": "power_test"
+    },
+    {
+      "benchmark_id": "tpch",
+      "engine_id": "lakeserve",
+      "evidence": {
+        "checks": [
+          {
+            "checked": 22,
+            "data": "",
+            "failing_ids": [],
+            "kind": "render",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 22,
+            "data": "TPC-H SF 0.1",
+            "failing_ids": [],
+            "kind": "execute",
+            "notes": "",
+            "passed": 22,
+            "total": 22
+          },
+          {
+            "checked": 22,
+            "data": "TPC-H SF 0.1 vs DuckDB on the same Parquet",
+            "failing_ids": [],
+            "kind": "compare",
+            "notes": "Every query matches (decimals compared as numbers, 1e-6 relative tolerance).",
+            "passed": 22,
+            "total": 22
+          }
+        ],
+        "date": "2026-12-12",
+        "environment": "ghcr.io/contrastdata/lakeserve:0.2.1 (lakeserve start, single node) in Docker, pyspark 4.0.1",
+        "lakebench_commit": "70219be",
+        "lakebench_version": "2.2.0+e6.12",
+        "notes": "",
+        "references": [
+          "tests/integration/test_lakeserve_live.py",
+          "docs/engines/lakeserve/README.md"
+        ],
+        "scale": "TPC-H SF 0.1 generated by tpcgen-cli, created as Iceberg tables in the server's local catalog"
+      },
+      "failing_ids": [],
+      "full_suite": true,
+      "notes": "",
+      "source": "bundled",
+      "state": "locally_tested",
       "storage_profile": "engine_native",
       "workload_mode": "query"
     },

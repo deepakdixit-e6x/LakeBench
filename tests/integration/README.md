@@ -21,6 +21,17 @@ uv sync --group dev --extra duckdb --extra tpch_datagen --extra tpcds_datagen
 uv run pytest tests/integration/test_duckdb.py -v -s
 ```
 
+### Lakeserve (live server)
+Needs a running Lakeserve server; skipped unless `LAKEBENCH_LAKESERVE_HOST` is set. LakeBench never starts Lakeserve; the test generates TPC-H/TPC-DS SF 0.1 into a directory the server has mounted (see [docs/engines/lakeserve](../../docs/engines/lakeserve/README.md#local-test)).
+```bash
+mkdir -p /tmp/lakeserve-data
+docker run -d --name lakeserve -e LAKESERVE_PASSWORD=lakebench -p 15002:15002 -v /tmp/lakeserve-data:/input:ro \
+  ghcr.io/contrastdata/lakeserve:0.2.1 start --data-dir /data --address 0.0.0.0:15002 --http-address 0.0.0.0:15080
+uv sync --group dev --extra lakeserve --extra duckdb --extra tpch_datagen --extra tpcds_datagen
+LAKEBENCH_LAKESERVE_HOST=127.0.0.1 uv run pytest tests/integration/test_lakeserve_live.py -v -s
+docker rm -f lakeserve
+```
+
 ### ClickHouse (live server)
 Needs a running ClickHouse server; skipped unless `LAKEBENCH_CLICKHOUSE_URL` is set. Data is generated with DuckDB's `tpch`/`tpcds` extensions.
 ```bash

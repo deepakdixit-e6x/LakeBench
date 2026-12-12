@@ -21,6 +21,8 @@ SDK_MODULES = (
     "requests",
     "jsonschema",
     "trino",
+    "pyspark",
+    "grpc",
 )
 
 # Runs in a fresh interpreter so modules imported by other tests cannot hide an import.
@@ -92,6 +94,7 @@ def test_discovery_without_optional_sdks():
         "datafusion": False,
         "duckdb": False,
         "e6data": False,
+        "lakeserve": False,
         "snowflake": False,
         "starburst_galaxy": False,
         "trino": False,
@@ -112,6 +115,7 @@ def test_discovery_does_not_import_installed_sdks():
         "datafusion",
         "duckdb",
         "e6data",
+        "lakeserve",
         "snowflake",
         "starburst_galaxy",
         "trino",
@@ -147,6 +151,7 @@ def test_engine_descriptors_are_sorted_and_versioned():
         "datafusion",
         "duckdb",
         "e6data",
+        "lakeserve",
         "snowflake",
         "starburst_galaxy",
         "trino",
@@ -169,6 +174,9 @@ def test_engine_descriptors_are_sorted_and_versioned():
     datafusion = descriptors[2]
     assert (datafusion.mode, datafusion.sql_rendering_profile) == ("embedded", "postgres")
     assert (datafusion.capabilities.streaming, datafusion.capabilities.cancellation) == ("batches", "cooperative")
-    snowflake = descriptors[5]
+    snowflake = next(d for d in descriptors if d.engine_id == "snowflake")
+    lakeserve = next(d for d in descriptors if d.engine_id == "lakeserve")
+    assert (lakeserve.mode, lakeserve.flavor, lakeserve.sql_rendering_profile) == ("remote", "lakeserve", "spark")
+    assert lakeserve.capabilities.supports_load is False and lakeserve.capabilities.table_formats == ()
     assert (snowflake.mode, snowflake.flavor, snowflake.sql_rendering_profile) == ("remote", "warehouse", "snowflake")
     assert snowflake.capabilities.supports_load is False and snowflake.capabilities.table_formats == ()
