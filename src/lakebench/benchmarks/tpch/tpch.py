@@ -7,6 +7,7 @@ from ...engines.datafusion import DataFusion
 from ...engines.duckdb import DuckDB
 from ...engines.e6data import E6Data
 from ...engines.fabric_data_warehouse import FabricDataWarehouse
+from ...engines.lakeserve import Lakeserve
 from ...engines.polars import Polars
 from ...engines.sail import Sail
 from ...engines.snowflake import Snowflake
@@ -94,6 +95,7 @@ class TPCH(_LoadAndQuery):
         DataFusion: None,
         StarburstGalaxy: None,
         Trino: None,
+        Lakeserve: None,
         FabricDataWarehouse: None,
     }
     BENCHMARK_NAME = "TPCH"

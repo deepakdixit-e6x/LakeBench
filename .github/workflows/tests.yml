@@ -97,6 +97,53 @@ jobs:
           uv run pytest tests/test_tpc_native_format.py tests/test_tpcds_datagen.py tests/integration/test_dataset_job_live.py -v --tb=short -rs | tee tpcgen.txt
           if grep -q SKIPPED tpcgen.txt; then echo "::error::tpcgen tests were skipped on arm64"; exit 1; fi
 
+  lakeserve:
+    # Lakeserve is a remote engine LakeBench never starts; here a single-node server runs in
+    # Docker so the adapter can be tested live (TPC-H/TPC-DS SF 0.1 compared with DuckDB).
+    name: integration (lakeserve)
+    runs-on: ubuntu-latest
+    needs: lint
+    env:
+      LAKESERVE_IMAGE: ghcr.io/contrastdata/lakeserve:0.2.1
+      LAKEBENCH_LAKESERVE_HOST: 127.0.0.1
+      LAKEBENCH_LAKESERVE_PASSWORD: lakebench-ci
+      LAKEBENCH_LAKESERVE_DATA_DIR: /tmp/lakeserve-data
+      LAKEBENCH_LAKESERVE_SERVER_DATA_DIR: /input
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --group dev --extra lakeserve --extra duckdb --extra tpcds_datagen --extra tpch_datagen
+
+      - name: Start Lakeserve
+        run: |
+          set -euo pipefail
+          mkdir -p "$LAKEBENCH_LAKESERVE_DATA_DIR"
+          docker run -d --name lakeserve -e LAKESERVE_PASSWORD="$LAKEBENCH_LAKESERVE_PASSWORD" \
+            -p 15002:15002 -p 15080:15080 -v "$LAKEBENCH_LAKESERVE_DATA_DIR:/input:ro" "$LAKESERVE_IMAGE" \
+            start --data-dir /data --address 0.0.0.0:15002 --http-address 0.0.0.0:15080
+          for _ in $(seq 1 60); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:15080/)" != 000 ] && exit 0
+            sleep 1
+          done
+          docker logs lakeserve; exit 1
+
+      - name: Run the Lakeserve tests (must not skip)
+        run: |
+          set -euo pipefail
+          uv run pytest tests/test_lakeserve_engine.py tests/integration/test_lakeserve_live.py -v -s --tb=short -rs | tee lakeserve.txt
+          if grep -q SKIPPED lakeserve.txt; then echo "::error::Lakeserve tests were skipped"; exit 1; fi
+
+      - name: Lakeserve logs
+        if: always()
+        run: docker logs lakeserve 2>&1 | tail -200 || true
+
   integration-tests:
     name: integration (${{ matrix.engine }})
     runs-on: ubuntu-latest
