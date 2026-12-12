@@ -49,6 +49,11 @@ def _package_version(package: str) -> Optional[str]:
         return None
 
 
+def _setting_value(value) -> str:
+    """Setting values as Lakeserve parses them: booleans in lower case (JSON jobs pass bools)."""
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
 def _non_empty(name: str, value) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} must be a non-empty string.")
@@ -175,13 +180,17 @@ class LakeserveQueryHandle:
         self._stream: Optional[Iterator[Any]] = None
         self._lock = threading.Lock()
         self._started = False
-        self._finished = False
+        #: The result stream ended, successfully or with an error: nothing runs on the server.
+        self._done = False
         self._closed = False
         self._cancel_requested = False
+        self._interrupt_confirmed = False
+        #: Column names the server announced (also known for a result without batches).
+        self.column_names: Optional[list] = None
 
     @property
     def executing(self) -> bool:
-        return self._started and not self._finished and not self._closed
+        return self._started and not self._done and not self._closed
 
     def batches(self) -> Iterator[Batch]:
         import pyarrow as pa
@@ -199,33 +208,64 @@ class LakeserveQueryHandle:
             for item in self._stream:
                 if isinstance(item, pa.RecordBatch):
                     yield item
+                elif self.column_names is None and type(item).__name__ == "StructType":
+                    self.column_names = list(getattr(item, "names", []) or [])
         except Exception as error:
+            self._done = True
             raise classify_lakeserve_error(error, self.native_id) from error
-        self._finished = True
+        # Not in a `finally`: a generator closed early (GeneratorExit) leaves the query running.
+        self._done = True
 
     def _interrupt(self) -> bool:
         """Asks the server to interrupt this operation; True when the server reports it did."""
         interrupted = self._spark.interruptOperation(self.native_id) or []
         return self.native_id in interrupted
 
+    def _interrupt_within(self, timeout_s: float) -> Optional[bool]:
+        """
+        `_interrupt()` bounded in time: PySpark retries an unreachable server with a backoff of
+        minutes, which must not hold the runner's cancel watcher or `close()`. None when the
+        call did not return in time; False when it failed or the server did not list the operation.
+        """
+        result: Dict[str, Any] = {}
+
+        def call():
+            try:
+                result["interrupted"] = self._interrupt()
+            except Exception:
+                logger.debug("Interrupting Lakeserve operation %s failed", self.native_id, exc_info=True)
+                result["interrupted"] = False
+
+        thread = threading.Thread(target=call, name="lakebench-lakeserve-interrupt", daemon=True)
+        thread.start()
+        thread.join(max(timeout_s, 0.0))
+        if thread.is_alive():
+            return None
+        if result["interrupted"]:
+            self._interrupt_confirmed = True
+        return result["interrupted"]
+
+    def _interrupt_until(self, give_up: float) -> CancelOutcome:
+        # The stream may have started before the server registered the operation: retry briefly.
+        while True:
+            interrupted = self._interrupt_within(give_up - time.monotonic())
+            if interrupted:
+                return CancelOutcome.CONFIRMED
+            if self._done:
+                return CancelOutcome.ALREADY_COMPLETED
+            if interrupted is None or time.monotonic() >= give_up:
+                return CancelOutcome.UNKNOWN
+            time.sleep(_CANCEL_POLL_S)
+
     def cancel(self) -> CancelOutcome:
         with self._lock:
-            if self._finished:
+            if self._done:
                 return CancelOutcome.ALREADY_COMPLETED
             self._cancel_requested = True
             if not self._started:
                 # batches() refuses to send it.
                 return CancelOutcome.REQUESTED
-        # The stream may have started before the server registered the operation: retry briefly.
-        give_up = time.monotonic() + _CANCEL_RETRY_S
-        while True:
-            if self._interrupt():
-                return CancelOutcome.CONFIRMED
-            if self._finished:
-                return CancelOutcome.ALREADY_COMPLETED
-            if time.monotonic() >= give_up:
-                return CancelOutcome.UNKNOWN
-            time.sleep(_CANCEL_POLL_S)
+        return self._interrupt_until(time.monotonic() + _CANCEL_RETRY_S)
 
     def engine_timings(self) -> Dict[str, Optional[int]]:
         return {}
@@ -234,12 +274,12 @@ class LakeserveQueryHandle:
         if self._closed:
             return
         self._closed = True
-        if self._started and not self._finished and not self._cancel_requested:
-            # Closed before every batch was read (e.g. an observer error): stop it on the server.
-            try:
-                self._interrupt()
-            except Exception:
-                logger.warning("Interrupting Lakeserve operation %s on close failed", self.native_id, exc_info=True)
+        if self._started and not self._done and not self._interrupt_confirmed:
+            # Closed before the stream ended (an observer error, or a cancel the server never
+            # confirmed): stop it on the server.
+            outcome = self._interrupt_until(time.monotonic() + _CANCEL_RETRY_S)
+            if outcome == CancelOutcome.UNKNOWN:
+                logger.warning("Lakeserve operation %s may still be running after close", self.native_id)
         stream = self._stream
         if stream is not None and hasattr(stream, "close"):
             try:
@@ -264,7 +304,7 @@ class LakeserveSession:
         for name, value in (settings or {}).items():
             if not isinstance(name, str) or not _SETTING_NAME.match(name):
                 raise ExecutionError(f"Invalid Lakeserve setting name: {name!r}", category="client")
-            effective[name] = str(value)
+            effective[name] = _setting_value(value)
         self.engine = engine
         self._handles: "weakref.WeakSet[LakeserveQueryHandle]" = weakref.WeakSet()
         self.spark = engine._connect(effective)
@@ -391,7 +431,7 @@ class Lakeserve(BaseEngine):
         for name, value in (session_settings or {}).items():
             if not isinstance(name, str) or not _SETTING_NAME.match(name):
                 raise ValueError(f"Invalid Lakeserve setting name: {name!r}")
-            settings[name] = str(value).lower() if isinstance(value, bool) else str(value)
+            settings[name] = _setting_value(value)
 
         super().__init__()
         self.host = host
@@ -438,7 +478,10 @@ class Lakeserve(BaseEngine):
         from pyspark.sql.connect.session import SparkSession
 
         try:
-            spark = SparkSession.builder.remote(self._remote_url()).create()
+            # Not `SparkSession.builder.remote(url).create()`: that makes the session the process's
+            # default and active Spark Connect session, which `getOrCreate()` elsewhere (Sail's
+            # engine, user code) would then return instead of connecting to its own server.
+            spark = SparkSession(connection=self._remote_url())
         except Exception as error:
             raise classify_lakeserve_error(error, None) from error
         _guard_client_close(spark)
@@ -478,7 +521,11 @@ class Lakeserve(BaseEngine):
                 batches = list(handle.batches())
             finally:
                 handle.close()
-            return pa.Table.from_batches(batches).to_pandas() if batches else pa.table({}).to_pandas()
+            if batches:
+                return pa.Table.from_batches(batches).to_pandas()
+            import pandas as pd
+
+            return pd.DataFrame(columns=handle.column_names or [])
         # Count rows inside the caller's timer without keeping them.
         handle = LakeserveQueryHandle(self.spark, query)
         try:

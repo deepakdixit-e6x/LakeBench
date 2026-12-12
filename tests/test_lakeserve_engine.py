@@ -50,6 +50,16 @@ class FakeRequest:
         self.plan = FakePlan()
 
 
+class FakeStructType:
+    """PySpark's StructType as the result stream announces it (matched by class name)."""
+
+    def __init__(self, names):
+        self.names = names
+
+
+FakeStructType.__name__ = "StructType"
+
+
 class FakeServer:
     """Answers each SQL text with a script: a list of batches, an exception, or a callable."""
 
@@ -62,6 +72,8 @@ class FakeServer:
         self.unknown_settings = set()
         #: Operations the server reports as interrupted (None: whatever is running).
         self.interruptible = None
+        #: Seconds an interrupt call blocks (an unreachable server that PySpark keeps retrying).
+        self.interrupt_delay_s = 0
 
     def respond(self, sql, response):
         self.responses[sql] = response
@@ -77,7 +89,8 @@ class FakeServer:
             raise response
         self.running.add(request.operation_id)
         try:
-            yield "schema"
+            names = response[0].schema.names if isinstance(response, list) and response else []
+            yield FakeStructType(names)
             if callable(response):
                 yield from response(request.operation_id)
             else:
@@ -139,6 +152,8 @@ class FakeSpark:
 
     def interruptOperation(self, op_id):
         self.server.interrupts.append(op_id)
+        if self.server.interrupt_delay_s:
+            time.sleep(self.server.interrupt_delay_s)
         allowed = self.server.running if self.server.interruptible is None else self.server.interruptible
         return [op_id] if op_id in allowed else []
 
@@ -169,19 +184,21 @@ def server(monkeypatch):
     server.sessions = []
 
     class Builder:
-        def remote(self, url):
-            self.url = url
-            return self
+        def __getattr__(self, name):
+            # builder.remote(...).create() registers the process's default and active session.
+            raise AssertionError("SparkSession.builder must not be used")
 
-        def create(self):
-            if getattr(server, "refuse_connections", False):
-                raise SparkConnectGrpcException("<_InactiveRpcError: StatusCode.UNAVAILABLE failed to connect>")
-            spark = FakeSpark(server, self.url)
-            server.sessions.append(spark)
-            return spark
+    def connect(connection):
+        if getattr(server, "refuse_connections", False):
+            raise SparkConnectGrpcException("<_InactiveRpcError: StatusCode.UNAVAILABLE failed to connect>")
+        spark = FakeSpark(server, connection)
+        server.sessions.append(spark)
+        return spark
 
     session_module = types.ModuleType("pyspark.sql.connect.session")
-    session_module.SparkSession = type("SparkSession", (), {"builder": Builder()})
+    session_module.SparkSession = type(
+        "SparkSession", (), {"builder": Builder(), "__new__": lambda cls, connection: connect(connection)}
+    )
     plan_module = types.ModuleType("pyspark.sql.connect.plan")
     plan_module.SQL = FakeSQL
     from lakebench.engines.lakeserve import Lakeserve
@@ -316,6 +333,8 @@ def test_execute_sql_query_can_return_a_dataframe(server):
     server.respond("SELECT * FROM t", [pa.record_batch({"a": [1, 2]})])
     frame = engine.execute_sql_query("SELECT * FROM t", return_data=True)
     assert frame["a"].tolist() == [1, 2]
+    server.respond("SELECT * FROM empty", lambda op_id: iter(()))
+    assert engine.execute_sql_query("SELECT * FROM empty", return_data=True).empty
 
 
 def test_statements_are_sent_as_sql_commands(server):
@@ -350,6 +369,13 @@ def test_each_session_is_a_new_spark_connect_session_with_its_settings(server):
     }
     session.close()
     assert spark.stopped and not engine.spark.stopped
+
+
+def test_boolean_session_settings_are_sent_in_lower_case(server):
+    engine = _engine()
+    session = engine.open_session({"spark.sql.ansi.enabled": False})
+    assert server.sessions[-1].conf.values["spark.sql.ansi.enabled"] == "false"
+    assert session.session_info.settings["spark.sql.ansi.enabled"] == "false"
 
 
 def test_invalid_setting_names_fail_before_connecting(server):
@@ -479,6 +505,54 @@ def test_closing_the_session_closes_its_handles(server):
     session.close()
     assert server.interrupts == [handle.native_id]
     assert server.sessions[-1].stopped
+
+
+def _failing_after_one_batch(op_id):
+    yield pa.record_batch({"x": [1]})
+    raise SparkConnectGrpcException("<_MultiThreadedRendezvous: StatusCode.UNAVAILABLE>")
+
+
+def test_a_failed_stream_is_over_so_close_and_cancel_send_no_interrupt(server):
+    server.respond("SELECT boom", _failing_after_one_batch)
+    handle = _engine().open_session().submit("SELECT boom")
+    with pytest.raises(ExecutionError):
+        list(handle.batches())
+    assert not handle.executing
+    assert handle.cancel() == CancelOutcome.ALREADY_COMPLETED
+    handle.close()
+    assert server.interrupts == []
+
+
+def test_cancel_is_bounded_when_the_interrupt_call_hangs(server, monkeypatch):
+    from lakebench.engines import lakeserve
+
+    monkeypatch.setattr(lakeserve, "_CANCEL_RETRY_S", 0.2)
+    release = threading.Event()
+    server.respond("SELECT slow", _blocking(release))
+    server.interrupt_delay_s = 3
+    handle = _engine().open_session().submit("SELECT slow")
+    next(handle.batches())
+    started = time.monotonic()
+    assert handle.cancel() == CancelOutcome.UNKNOWN
+    assert time.monotonic() - started < 1
+    release.set()
+
+
+def test_close_interrupts_again_after_an_unconfirmed_cancel(server, monkeypatch):
+    from lakebench.engines import lakeserve
+
+    monkeypatch.setattr(lakeserve, "_CANCEL_RETRY_S", 0.05)
+    release = threading.Event()
+    server.respond("SELECT slow", _blocking(release))
+    server.interruptible = set()  # the server has not registered it yet
+    handle = _engine().open_session().submit("SELECT slow")
+    next(handle.batches())
+    assert handle.cancel() == CancelOutcome.UNKNOWN
+    sent = len(server.interrupts)
+    server.interruptible = None  # now it has
+    handle.close()
+    assert len(server.interrupts) == sent + 1
+    release.set()
 
 
 def test_engine_errors_carry_the_spark_error_condition(server):
